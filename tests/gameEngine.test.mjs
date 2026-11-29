@@ -261,3 +261,100 @@ test('Concertina mode enforces ±40¢ pitch tolerance, ignores MIDI/QWERTY keys,
   assert.equal(waitEngine.notes[1].status, 'perfect');
   assert.equal(waitEngine.counts.perfect, 1);
 });
+
+test('GameEngine polyphonic microphone mode grades detectedPitches in Real-Time and latches multi-note chords in Wait mode', () => {
+  const rt = new GameEngine({ instrumentId: 'concertina', mode: 'realtime' });
+  rt.loadChart(
+    makeChart([
+      [62, 1.0],
+      [65, 1.0],
+      [69, 1.0],
+    ]),
+    2.0,
+  );
+  rt.songTime = 0.98;
+  rt.isPlaying = true;
+  rt.update(0.03, {
+    pitch: {
+      nearestMidi: 62,
+      centsOff: 4,
+      confidence: 0.92,
+      detectedPitches: [
+        { midi: 62, nearestMidi: 62, centsOff: 4, confidence: 0.92 },
+        { midi: 65, nearestMidi: 65, centsOff: -8, confidence: 0.88 },
+        { midi: 69, nearestMidi: 69, centsOff: 32, confidence: 0.85 },
+      ],
+    },
+  });
+  assert.equal(rt.notes[0].status, 'perfect');
+  assert.equal(rt.notes[1].status, 'perfect');
+  assert.equal(rt.notes[2].status, 'good'); // 32c > 25c perfectCents -> Good
+
+  // Wait mode requires holding each chord reed for >= 75ms (even staggered or simultaneous)
+  const wait = new GameEngine({ instrumentId: 'concertina', mode: 'wait' });
+  wait.loadChart(
+    makeChart([
+      [62, 0.5],
+      [65, 0.5],
+    ]),
+    1.5,
+  );
+  wait.songTime = 0.48;
+  wait.isPlaying = true;
+  wait.update(0.05, {});
+  assert.equal(wait.isWaiting, true);
+
+  // Only one reed detected -> does not complete the 2-note chord
+  wait.update(0.09, {
+    pitch: {
+      nearestMidi: 62,
+      centsOff: 2,
+      confidence: 0.9,
+      detectedPitches: [{ midi: 62, nearestMidi: 62, centsOff: 2, confidence: 0.9 }],
+    },
+  });
+  assert.equal(wait.isWaiting, true);
+  assert.equal(wait.waitSatisfiedIndices.has(0), true);
+  assert.equal(wait.waitSatisfiedIndices.has(1), false);
+
+  // Both reeds detected for >= 75ms completes the step cleanly
+  wait.update(0.08, {
+    pitch: {
+      nearestMidi: 62,
+      centsOff: 2,
+      confidence: 0.92,
+      detectedPitches: [
+        { midi: 62, nearestMidi: 62, centsOff: 2, confidence: 0.92 },
+        { midi: 65, nearestMidi: 65, centsOff: -5, confidence: 0.9 },
+      ],
+    },
+  });
+  assert.equal(wait.isWaiting, false);
+  assert.equal(wait.notes[0].status, 'perfect');
+  assert.equal(wait.notes[1].status, 'perfect');
+
+  // Polyphonic Concertina tolerates -42c reed pull (<= 46c) as Good while rejecting >= 52c
+  const pullEngine = new GameEngine({ instrumentId: 'concertina', mode: 'realtime' });
+  pullEngine.loadChart(
+    makeChart([
+      [67, 1.0],
+      [72, 1.0],
+    ]),
+    2.5,
+  );
+  pullEngine.songTime = 0.98;
+  pullEngine.isPlaying = true;
+  pullEngine.update(0.03, {
+    pitch: {
+      nearestMidi: 67,
+      centsOff: -42,
+      confidence: 0.9,
+      detectedPitches: [
+        { midi: 67, nearestMidi: 67, centsOff: -42, confidence: 0.9 },
+        { midi: 72, nearestMidi: 72, centsOff: 52, confidence: 0.85 },
+      ],
+    },
+  });
+  assert.equal(pullEngine.notes[0].status, 'good');
+  assert.equal(pullEngine.notes[1].status, 'pending');
+});

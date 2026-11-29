@@ -6,6 +6,7 @@ export const DEFAULT_TIMING = {
   saxPerfectCents: 50,
   concertinaPerfectCents: 25,
   concertinaMaxCents: 40,
+  concertinaPolyMaxCents: 46,
   maxPitchCents: 50,
   chordClusterSec: 0.035,
 };
@@ -27,6 +28,7 @@ export class GameEngine {
     this.waitTargetIndices = [];
     this.waitSatisfiedIndices = new Set();
     this.waitHoldMs = 0;
+    this.waitNoteHoldMs = new Map();
 
     this.score = 0;
     this.combo = 0;
@@ -41,6 +43,14 @@ export class GameEngine {
     this.didLoopWrap = false;
     this.qualifiesForHighScore = true;
     this.justFinished = false;
+    this.reedOffsetsCents = null;
+  }
+
+  setCalibrationProfile(profile) {
+    this.reedOffsetsCents =
+      profile?.reedOffsetsCents && typeof profile.reedOffsetsCents === 'object'
+        ? { ...profile.reedOffsetsCents }
+        : null;
   }
 
   loadChart(mappedNotes, durationSec = 0) {
@@ -66,6 +76,7 @@ export class GameEngine {
     this.waitTargetIndices = [];
     this.waitSatisfiedIndices.clear();
     this.waitHoldMs = 0;
+    this.waitNoteHoldMs.clear();
     this.score = 0;
     this.combo = 0;
     this.maxCombo = 0;
@@ -136,6 +147,7 @@ export class GameEngine {
     this.waitTargetIndices = [];
     this.waitSatisfiedIndices.clear();
     this.waitHoldMs = 0;
+    this.waitNoteHoldMs.clear();
     this.loopCount += 1;
 
     for (const n of this.notes) {
@@ -158,6 +170,7 @@ export class GameEngine {
     this.waitTargetIndices = [];
     this.waitSatisfiedIndices.clear();
     this.waitHoldMs = 0;
+    this.waitNoteHoldMs.clear();
     let skippedPending = false;
     for (const n of this.notes) {
       if (!n.unscored && n.status === 'pending' && n.startTime < clamped - this.timing.goodWindowSec) {
@@ -189,6 +202,7 @@ export class GameEngine {
     this.waitTargetIndices = [];
     this.waitSatisfiedIndices.clear();
     this.waitHoldMs = 0;
+    this.waitNoteHoldMs.clear();
     this.lastJudgment = { type: 'good', label: 'SKIPPED', time: this.songTime };
     return true;
   }
@@ -225,6 +239,8 @@ export class GameEngine {
       openNote: note.openNote,
       stringIndex: note.stringIndex ?? null,
       stringId: note.stringId ?? null,
+      rowIndex: note.rowIndex ?? null,
+      activeRowIndices: note.activeRowIndices ?? null,
       color: note.color,
       text: type === 'perfect' ? 'PERFECT' : 'GOOD',
       life: 1.0,
@@ -243,11 +259,57 @@ export class GameEngine {
     };
   }
 
-  _matchesPitch(note, pitch) {
-    if (!pitch) return false;
-    if (pitch.nearestMidi !== note.targetMidi) return false;
+  _matchPitchEntry(note, pitch) {
+    if (!pitch) return { matched: false, centsOff: Infinity };
     const maxCents = this.instrumentId === 'concertina' ? this.timing.concertinaMaxCents : this.timing.maxPitchCents;
-    return Math.abs(pitch.centsOff) <= maxCents;
+    const hasCustomReed =
+      this.instrumentId === 'concertina' &&
+      this.reedOffsetsCents &&
+      note.reedKey &&
+      Object.hasOwn(this.reedOffsetsCents, note.reedKey);
+    const customReedOffset = hasCustomReed ? Number(this.reedOffsetsCents[note.reedKey]) || 0 : 0;
+
+    if (Array.isArray(pitch.detectedPitches) && pitch.detectedPitches.length > 0) {
+      const polyMaxCents = this.instrumentId === 'concertina' ? (this.timing.concertinaPolyMaxCents ?? 46) : maxCents;
+      let bestMatch = null;
+      for (const entry of pitch.detectedPitches) {
+        const entryMidi = entry.nearestMidi ?? entry.midi;
+        let centsOff = entry.centsOff;
+        let matches = entryMidi === note.targetMidi;
+        if (hasCustomReed && Number.isFinite(entry.rawMidiFloat)) {
+          const reedCents = Math.round((entry.rawMidiFloat - (note.targetMidi + customReedOffset / 100)) * 100);
+          if (Math.abs(reedCents) <= polyMaxCents) {
+            matches = true;
+            centsOff = reedCents;
+          }
+        }
+        if (!matches) continue;
+        if (Math.abs(centsOff) <= polyMaxCents) {
+          if (!bestMatch || Math.abs(centsOff) < Math.abs(bestMatch.centsOff)) {
+            bestMatch = { centsOff };
+          }
+        }
+      }
+      if (bestMatch) {
+        return { matched: true, centsOff: bestMatch.centsOff };
+      }
+      return { matched: false, centsOff: Infinity };
+    }
+    if (hasCustomReed && Number.isFinite(pitch.rawMidiFloat)) {
+      const reedCents = Math.round((pitch.rawMidiFloat - (note.targetMidi + customReedOffset / 100)) * 100);
+      if (Math.abs(reedCents) <= maxCents) {
+        return { matched: true, centsOff: reedCents };
+      }
+    }
+    if (pitch.nearestMidi !== note.targetMidi) return { matched: false, centsOff: Infinity };
+    if (Math.abs(pitch.centsOff) <= maxCents) {
+      return { matched: true, centsOff: pitch.centsOff };
+    }
+    return { matched: false, centsOff: Infinity };
+  }
+
+  _matchesPitch(note, pitch) {
+    return this._matchPitchEntry(note, pitch).matched;
   }
 
   _markUnscoredGroupSiblings(note, status = 'good') {
@@ -343,13 +405,13 @@ export class GameEngine {
       // Within active hit window [-goodWindowSec .. +goodWindowSec]
       const midiPressed =
         isPiano && (activeMidiKeys.has(note.targetMidi) || this.midiFreshPresses.has(note.targetMidi));
-      const pitchMatched = !isPiano && this._matchesPitch(note, pitch);
+      const pitchMatch = !isPiano ? this._matchPitchEntry(note, pitch) : { matched: false, centsOff: Infinity };
 
       if (midiPressed) {
         const type = Math.abs(delta) <= this.timing.perfectWindowSec ? 'perfect' : 'good';
         this._registerHit(note, type, delta);
         this._markUnscoredGroupSiblings(note, type);
-      } else if (pitchMatched) {
+      } else if (pitchMatch.matched) {
         const perfectCents =
           this.instrumentId === 'strings'
             ? this.timing.stringsPerfectCents
@@ -357,7 +419,7 @@ export class GameEngine {
               ? this.timing.concertinaPerfectCents
               : this.timing.saxPerfectCents;
         const isTightTime = Math.abs(delta) <= this.timing.perfectWindowSec;
-        const isTightPitch = Math.abs(pitch.centsOff) <= perfectCents;
+        const isTightPitch = Math.abs(pitchMatch.centsOff) <= perfectCents;
         const type = isTightTime && isTightPitch ? 'perfect' : 'good';
         this._registerHit(note, type, delta);
         this._markUnscoredGroupSiblings(note, type);
@@ -423,6 +485,7 @@ export class GameEngine {
       this.waitTargetIndices = group;
       this.waitSatisfiedIndices.clear();
       this.waitHoldMs = 0;
+      this.waitNoteHoldMs.clear();
     }
 
     // Check polyphonic MIDI / virtual keyboard satisfaction (Piano ONLY)
@@ -447,35 +510,59 @@ export class GameEngine {
       this.waitTargetIndices = [];
       this.waitSatisfiedIndices.clear();
       this.waitHoldMs = 0;
+      this.waitNoteHoldMs.clear();
       return;
     }
 
-    // Check monophonic Microphone pitch hold (>= waitHoldMs) for mic instruments only
-    const primaryNote = this.notes[group[0]];
-    if (this.instrumentId !== 'piano' && this._matchesPitch(primaryNote, pitch)) {
-      this.waitHoldMs += dt * 1000;
-      const progress = Math.min(1, this.waitHoldMs / this.timing.waitHoldMs);
-      for (const idx of group) {
-        this.notes[idx].waitProgress = progress;
-      }
-      if (this.waitHoldMs >= this.timing.waitHoldMs) {
-        // In monophonic mic mode, holding the primary melody pitch completes the step
+    // Check Microphone pitch hold (>= waitHoldMs) across single-note or polyphonic Concertina chord groups
+    if (this.instrumentId !== 'piano') {
+      if (group.length > 1) {
         for (const idx of group) {
-          this._registerHit(this.notes[idx], 'perfect', 0);
-          this._markUnscoredGroupSiblings(this.notes[idx], 'perfect');
+          if (this.waitSatisfiedIndices.has(idx)) continue;
+          const note = this.notes[idx];
+          const prevHold = this.waitNoteHoldMs.get(idx) ?? 0;
+          const nextHold = this._matchesPitch(note, pitch) ? prevHold + dt * 1000 : Math.max(0, prevHold - dt * 250);
+          this.waitNoteHoldMs.set(idx, nextHold);
+          note.waitProgress = Math.min(1, nextHold / this.timing.waitHoldMs);
+          if (nextHold >= this.timing.waitHoldMs) {
+            this.waitSatisfiedIndices.add(idx);
+            note.waitProgress = 1;
+          }
         }
-        this.isWaiting = false;
-        this.waitTargetIndices = [];
-        this.waitSatisfiedIndices.clear();
-        this.waitHoldMs = 0;
+        if (this.waitSatisfiedIndices.size === group.length) {
+          for (const idx of group) {
+            this._registerHit(this.notes[idx], 'perfect', 0);
+            this._markUnscoredGroupSiblings(this.notes[idx], 'perfect');
+          }
+          this.isWaiting = false;
+          this.waitTargetIndices = [];
+          this.waitSatisfiedIndices.clear();
+          this.waitHoldMs = 0;
+          this.waitNoteHoldMs.clear();
+        }
+        return;
       }
-    } else {
-      // Decay hold gently so brief vibrato dips don't completely zero progress
-      this.waitHoldMs = Math.max(0, this.waitHoldMs - dt * 250);
-      const progress = Math.min(1, this.waitHoldMs / this.timing.waitHoldMs);
-      for (const idx of group) {
-        if (!this.waitSatisfiedIndices.has(idx)) {
-          this.notes[idx].waitProgress = progress;
+
+      const primaryNote = this.notes[group[0]];
+      if (this._matchesPitch(primaryNote, pitch)) {
+        this.waitHoldMs += dt * 1000;
+        const progress = Math.min(1, this.waitHoldMs / this.timing.waitHoldMs);
+        primaryNote.waitProgress = progress;
+        if (this.waitHoldMs >= this.timing.waitHoldMs) {
+          this._registerHit(primaryNote, 'perfect', 0);
+          this._markUnscoredGroupSiblings(primaryNote, 'perfect');
+          this.isWaiting = false;
+          this.waitTargetIndices = [];
+          this.waitSatisfiedIndices.clear();
+          this.waitHoldMs = 0;
+          this.waitNoteHoldMs.clear();
+        }
+      } else {
+        // Decay hold gently so brief vibrato dips don't completely zero progress
+        this.waitHoldMs = Math.max(0, this.waitHoldMs - dt * 250);
+        const progress = Math.min(1, this.waitHoldMs / this.timing.waitHoldMs);
+        if (!this.waitSatisfiedIndices.has(group[0])) {
+          primaryNote.waitProgress = progress;
         }
       }
     }
