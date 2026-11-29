@@ -3,6 +3,7 @@ import {
   BaseHighwayRenderer,
   computeLaneGeometries,
   drawCenterPill,
+  drawConcertinaHeaderHud,
   drawHeaderBar,
   drawIntonationGauge,
   drawShapeSymbol,
@@ -128,8 +129,9 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     ctx.fillRect(0, 0, width, height);
 
     const padX = 16;
-    const headerH = 54;
-    const footerH = config.id === 'piano' ? 114 : config.id === 'saxophone' ? 112 : 92;
+    const isConcertina = config.id === 'concertina';
+    const headerH = isConcertina ? 56 : 54;
+    const footerH = config.id === 'piano' ? 114 : config.id === 'saxophone' ? 112 : isConcertina ? 88 : 92;
     const plotX = padX;
     const plotW = width - padX * 2;
     const hitY = height - footerH;
@@ -142,7 +144,16 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     for (let i = 0; i < laneGeoms.length; i += 1) {
       const g = laneGeoms[i];
       if (config.id === 'piano' && g.isAccidental) continue;
-      ctx.fillStyle = g.isAccidental ? palette.laneAccidental : i % 2 === 0 ? palette.laneEven : palette.laneOdd;
+      ctx.fillStyle =
+        isConcertina && g.isReach
+          ? isDark
+            ? '#0a101d'
+            : '#dde4f0'
+          : g.isAccidental
+            ? palette.laneAccidental
+            : i % 2 === 0
+              ? palette.laneEven
+              : palette.laneOdd;
       ctx.fillRect(g.x, headerH, g.w, trackH);
 
       ctx.strokeStyle = palette.divider;
@@ -183,6 +194,20 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
       ctx.stroke();
     }
 
+    // Concertina dark Center Bellows Channel + floor bellows zones & [AIR] cues
+    if (isConcertina && laneGeoms.length >= 10) {
+      this._drawConcertinaZonesAndAir(ctx, config, laneGeoms, {
+        plotX,
+        plotW,
+        headerH,
+        hitY,
+        trackH,
+        songTime,
+        pxPerSec,
+        isDark,
+      });
+    }
+
     // 2. Beat & Measure grid lines
     const secPerBeat = 60 / Math.max(30, bpm || 120);
     const minBeat = Math.floor((songTime - 0.5) / secPerBeat);
@@ -210,6 +235,18 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     const waitSet = new Set((gameSnapshot?.waitNotes ?? []).map((n) => n.id));
     const maxVisibleTime = songTime + this.lookaheadSec + 0.3;
     const minVisibleTime = songTime - 0.6;
+    const concertinaGroupSiblings = new Map();
+    if (isConcertina) {
+      for (const n of notes) {
+        if (!n.chordGroupId || n.endTime < minVisibleTime || n.startTime > maxVisibleTime) continue;
+        let arr = concertinaGroupSiblings.get(n.chordGroupId);
+        if (!arr) {
+          arr = [];
+          concertinaGroupSiblings.set(n.chordGroupId, arr);
+        }
+        arr.push(n);
+      }
+    }
 
     for (let i = 0; i < notes.length; i += 1) {
       const note = notes[i];
@@ -220,7 +257,8 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
       const sustainPx = Math.max(24, note.duration * pxPerSec);
       const yTop = yBottom - sustainPx;
       const isWaitingTarget = waitSet.has(note.id);
-      const alpha = note.status === 'miss' ? 0.3 : note.status === 'perfect' || note.status === 'good' ? 0.48 : 1;
+      const baseAlpha = note.status === 'miss' ? 0.3 : note.status === 'perfect' || note.status === 'good' ? 0.48 : 1;
+      const alpha = note.unscored ? baseAlpha * 0.8 : baseAlpha;
 
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -229,6 +267,10 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
         this._drawStringsNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget, isDark);
       } else if (config.id === 'saxophone') {
         this._drawSaxNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget, isDark);
+      } else if (isConcertina) {
+        const siblings =
+          !note.unscored && note.chordGroupId ? (concertinaGroupSiblings.get(note.chordGroupId) ?? []) : [];
+        this._drawConcertinaNote(ctx, note, siblings, config, laneGeoms, yTop, yBottom, isWaitingTarget, isDark);
       } else {
         this._drawPianoNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget);
       }
@@ -239,12 +281,23 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     ctx.restore();
 
     // 4. Hit-line & active key/finger illumination
-    ctx.strokeStyle = gameSnapshot?.isWaiting ? palette.waitGlow : palette.hitLine;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(plotX, hitY);
-    ctx.lineTo(plotX + plotW, hitY);
-    ctx.stroke();
+    if (isConcertina && laneGeoms.length >= 10) {
+      ctx.strokeStyle = isDark ? '#3e4a63' : '#64748b';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(laneGeoms[0].x, hitY);
+      ctx.lineTo(laneGeoms[4].x + laneGeoms[4].w, hitY);
+      ctx.moveTo(laneGeoms[5].x, hitY);
+      ctx.lineTo(laneGeoms[9].x + laneGeoms[9].w, hitY);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = gameSnapshot?.isWaiting ? palette.waitGlow : palette.hitLine;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(plotX, hitY);
+      ctx.lineTo(plotX + plotW, hitY);
+      ctx.stroke();
+    }
 
     const liveMidiSet = new Set(activeMidiKeys ?? []);
     if (detectedPitch && detectedPitch.confidence >= 0.6) {
@@ -257,13 +310,47 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     } else if (config.id === 'strings') {
       this.pianoHitZones = [];
       this._drawStringsFooter(ctx, laneGeoms, plotX, plotW, hitY, footerH, detectedPitch, gameSnapshot, isDark);
+    } else if (isConcertina) {
+      this.pianoHitZones = [];
+      this._drawConcertinaFooter(
+        ctx,
+        config,
+        laneGeoms,
+        notes,
+        songTime,
+        plotX,
+        plotW,
+        hitY,
+        footerH,
+        detectedPitch,
+        gameSnapshot,
+        isDark,
+      );
     } else {
       this.pianoHitZones = [];
       this._drawSaxFooter(ctx, config, laneGeoms, plotX, plotW, hitY, footerH, detectedPitch, gameSnapshot, isDark);
     }
 
-    // 6. Header lane labels (on top so scrolling notes pass cleanly behind)
-    drawHeaderBar(ctx, this.lastWidth, config, laneGeoms, plotX, plotW, headerH, palette, isDark);
+    // 6. Header lane labels / Concertina top Bellows+Mic HUD
+    if (isConcertina) {
+      const activeDirection =
+        gameSnapshot?.waitNotes?.[0]?.direction ??
+        notes.find((n) => !n.unscored && n.endTime >= songTime - 0.08 && n.startTime <= songTime + 0.65)?.direction ??
+        null;
+      const upcomingAirCue =
+        (config.airCues ?? []).find((cue) => cue.timeSec >= songTime - 0.1 && cue.timeSec <= songTime + 2.6) ?? null;
+      drawConcertinaHeaderHud(ctx, {
+        width: this.lastWidth,
+        headerH,
+        direction: activeDirection,
+        upcomingAirCue,
+        detectedPitch,
+        palette,
+        isDark,
+      });
+    } else {
+      drawHeaderBar(ctx, this.lastWidth, config, laneGeoms, plotX, plotW, headerH, palette, isDark);
+    }
 
     // 7. Hit burst animations
     for (const eff of hitEffects ?? []) {
@@ -305,7 +392,9 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
       const msg =
         config.id === 'saxophone'
           ? `HOLD: ${target.badgeText} (Concert ${target.concertName})`
-          : `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
+          : isConcertina
+            ? target.waitPrompt || `${String(target.direction || 'push').toUpperCase()} • ${target.badgeText}`
+            : `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
       drawCenterPill(ctx, width / 2, headerH + 26, msg, target.color || '#f59e0b', '#090d16');
     } else if (gameSnapshot?.lastJudgment && gameSnapshot.songTime - gameSnapshot.lastJudgment.time < 0.75) {
       const j = gameSnapshot.lastJudgment;
@@ -795,6 +884,82 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(note.badgeText, cx, pillY + 0.5);
+  }
+
+  _drawConcertinaFooter(
+    ctx,
+    config,
+    laneGeoms,
+    notes,
+    songTime,
+    plotX,
+    _plotW,
+    hitY,
+    _footerH,
+    detectedPitch,
+    gameSnapshot,
+    isDark,
+  ) {
+    if (laneGeoms.length < 10) return;
+    const rows = config.rows ?? [];
+    const rCount = rows.length;
+    const lhX = laneGeoms[0].x;
+    const lhW = laneGeoms[4].x + laneGeoms[4].w - lhX;
+    const rhX = laneGeoms[5].x;
+    const rhW = laneGeoms[9].x + laneGeoms[9].w - rhX;
+
+    const highlightedRows = new Map();
+    for (const wn of gameSnapshot?.waitNotes ?? []) {
+      const hand = laneGeoms[wn.primaryLane]?.hand;
+      if (hand && wn.rowIndex != null) highlightedRows.set(`${hand}:${wn.rowIndex}`, wn.color);
+    }
+    if (detectedPitch && detectedPitch.confidence >= 0.6) {
+      for (const n of notes) {
+        if (Math.abs(n.startTime - songTime) <= 0.45 && n.targetMidi === detectedPitch.nearestMidi) {
+          const hand = laneGeoms[n.primaryLane]?.hand;
+          if (hand && n.rowIndex != null) highlightedRows.set(`${hand}:${n.rowIndex}`, n.color);
+        }
+      }
+    }
+
+    const rowPitch = rCount === 2 ? 15 : 12;
+    const gateTop = hitY + 4;
+    const gateH = rCount * rowPitch + 6;
+    for (let rowIdx = 0; rowIdx < rCount; rowIdx += 1) {
+      const cy = gateTop + gateH - 3 - (rowIdx + 0.5) * rowPitch;
+      for (const [hand, sx, sw] of [
+        ['lh', lhX, lhW],
+        ['rh', rhX, rhW],
+      ]) {
+        const hitColor = highlightedRows.get(`${hand}:${rowIdx}`) ?? null;
+        ctx.save();
+        ctx.globalAlpha = hitColor ? 0.95 : 0.3;
+        ctx.fillStyle = hitColor ?? '#64748b';
+        roundRectPath(ctx, sx + 2, cy - (hitColor ? 3.5 : 2), sw - 4, hitColor ? 7 : 4, 3);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = isDark ? '#cbd5e1' : '#334155';
+      ctx.font = '700 9px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(rows[rowIdx].shortLabel, plotX + 4, cy);
+    }
+
+    const colLabelY = gateTop + gateH + 14;
+    for (const g of laneGeoms) {
+      const cx = g.x + g.w / 2;
+      ctx.fillStyle = g.isReach ? (isDark ? '#94a3b8' : '#475569') : isDark ? '#e2e8f0' : '#0f172a';
+      ctx.font = '700 10.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(g.label, cx, colLabelY);
+      if (g.sublabel) {
+        ctx.fillStyle = isDark ? '#94a3b8' : '#64748b';
+        ctx.font = '600 9px system-ui, sans-serif';
+        ctx.fillText(g.sublabel, cx, colLabelY + 12);
+      }
+    }
   }
 }
 
