@@ -1,3 +1,5 @@
+import { sanitizeCalibrationProfile } from '../audio/pitchCalibration.mjs';
+
 export const PREFS_STORAGE_KEY = 'buskero:prefs:v1';
 export const SCORES_STORAGE_KEY = 'buskero:scores:v1';
 
@@ -8,7 +10,7 @@ const VALID_STRINGS_PRESETS = new Set(['violin_4', 'violin_5', 'viola_4']);
 const VALID_SAX_TRANSPOSITIONS = new Set(['alto_eb', 'tenor_bb', 'soprano_bb', 'concert_c']);
 const VALID_CONCERTINA_PRESETS = new Set(['30_cg_wheatstone', '30_cg_jeffries', '30_gd_wheatstone', '20_cg']);
 const VALID_CONCERTINA_SOLVER_MODES = new Set(['beginner', 'trad_flow']);
-const VALID_CONCERTINA_POLYPHONY_MODES = new Set(['monophonic', 'accompaniment_guides']);
+const VALID_CONCERTINA_POLYPHONY_MODES = new Set(['monophonic', 'accompaniment_guides', 'polyphonic_experimental']);
 const RESERVED_FOLDER_NAMES = new Set(['built-in songs', 'built-in', 'uploaded songs', 'uploaded']);
 
 function normalizeInstrumentId(raw) {
@@ -80,6 +82,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   customFolders: [],
   lobbySetupCollapsed: false,
   privacyBannerDismissed: false,
+  calibrationProfiles: {},
 });
 
 function clampNumber(value, min, max, fallback) {
@@ -94,11 +97,23 @@ function sanitizeSongSettings(rawMap) {
   const clean = {};
   for (const [songId, cfg] of entries) {
     if (!songId || typeof cfg !== 'object' || cfg === null) continue;
-    clean[songId] = {
+    const entry = {
       leadTrackIndex: Math.max(0, Math.round(clampNumber(cfg.leadTrackIndex, 0, 128, 0))),
       octaveShift: Math.round(clampNumber(cfg.octaveShift, -2, 2, 0)),
       semitoneTranspose: Math.round(clampNumber(cfg.semitoneTranspose, -6, 6, 0)),
     };
+    if (cfg.trackRoutingMode !== undefined) {
+      entry.trackRoutingMode = cfg.trackRoutingMode === 'split_tracks' ? 'split_tracks' : 'single';
+    }
+    if (cfg.lowerTrackIndex !== undefined) {
+      entry.lowerTrackIndex =
+        cfg.lowerTrackIndex === null ? null : Math.max(0, Math.round(clampNumber(cfg.lowerTrackIndex, 0, 128, 0)));
+    }
+    if (cfg.upperTrackIndex !== undefined) {
+      entry.upperTrackIndex =
+        cfg.upperTrackIndex === null ? null : Math.max(0, Math.round(clampNumber(cfg.upperTrackIndex, 0, 128, 0)));
+    }
+    clean[songId] = entry;
   }
   return clean;
 }
@@ -144,6 +159,22 @@ function sanitizeMicProfile(raw, fallback = DEFAULT_MIC_SETTINGS, { includeClari
     );
   }
   return profile;
+}
+
+function sanitizeCalibrationProfilesMap(rawMap) {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const clean = {};
+  let count = 0;
+  for (const [presetKey, profile] of Object.entries(rawMap)) {
+    if (count >= 24) break;
+    if (!presetKey || typeof presetKey !== 'string') continue;
+    const sanitized = sanitizeCalibrationProfile({ ...profile, presetKey });
+    if (sanitized) {
+      clean[presetKey] = sanitized;
+      count += 1;
+    }
+  }
+  return clean;
 }
 
 export function sanitizePreferences(raw = {}) {
@@ -209,15 +240,25 @@ export function sanitizePreferences(raw = {}) {
     customFolders: sanitizeCustomFolders(src.customFolders),
     lobbySetupCollapsed: Boolean(src.lobbySetupCollapsed),
     privacyBannerDismissed: Boolean(src.privacyBannerDismissed),
+    calibrationProfiles: sanitizeCalibrationProfilesMap(src.calibrationProfiles),
   };
 }
 
-export function buildScoreKey({ songId, leadTrackIndex = 0, instrumentId = 'strings', playMode = 'realtime' }) {
+export function buildScoreKey({
+  songId,
+  leadTrackIndex = 0,
+  trackKey = null,
+  instrumentId = 'strings',
+  playMode = 'realtime',
+}) {
   const safeSong = String(songId || 'unknown');
   const safeTrack = Math.max(0, Math.round(Number(leadTrackIndex) || 0));
+  const cleanTrackKey =
+    typeof trackKey === 'string' && trackKey.trim().length > 0 ? trackKey.trim().replace(/[^a-zA-Z0-9_-]/g, '') : '';
+  const trackSegment = cleanTrackKey || `t${safeTrack}`;
   const safeInst = normalizeInstrumentId(instrumentId);
   const safeMode = VALID_PLAY_MODES.has(playMode) ? playMode : 'realtime';
-  return `${safeSong}::t${safeTrack}::${safeInst}::${safeMode}`;
+  return `${safeSong}::${trackSegment}::${safeInst}::${safeMode}`;
 }
 
 function createMemoryStorageAdapter() {
@@ -316,9 +357,42 @@ export function createLocalStore({ storage } = {}) {
       ...patch,
       micSettings: nextMicSettings,
       songSettings: patch.songSettings ? { ...current.songSettings, ...patch.songSettings } : current.songSettings,
+      calibrationProfiles: patch.calibrationProfiles
+        ? { ...current.calibrationProfiles, ...patch.calibrationProfiles }
+        : current.calibrationProfiles,
     });
     writeJson(PREFS_STORAGE_KEY, merged);
     return merged;
+  }
+
+  function getCalibrationProfile(presetKey) {
+    if (!presetKey) return null;
+    const prefs = loadPreferences();
+    return prefs.calibrationProfiles[presetKey] ?? null;
+  }
+
+  function saveCalibrationProfile(presetKey, profile) {
+    if (!presetKey) return loadPreferences();
+    const current = loadPreferences();
+    const nextProfiles = { ...current.calibrationProfiles };
+    if (profile === null) {
+      delete nextProfiles[presetKey];
+    } else {
+      const sanitized = sanitizeCalibrationProfile({ ...profile, presetKey });
+      if (sanitized) {
+        nextProfiles[presetKey] = sanitized;
+      }
+    }
+    const merged = sanitizePreferences({
+      ...current,
+      calibrationProfiles: nextProfiles,
+    });
+    writeJson(PREFS_STORAGE_KEY, merged);
+    return merged;
+  }
+
+  function deleteCalibrationProfile(presetKey) {
+    return saveCalibrationProfile(presetKey, null);
   }
 
   function getMicSettings(instrumentId = 'strings') {
@@ -344,13 +418,23 @@ export function createLocalStore({ storage } = {}) {
   function saveSongSettings(songId, settings) {
     if (!songId) return loadPreferences();
     const current = loadPreferences();
+    const nextEntry = {
+      leadTrackIndex: settings.leadTrackIndex,
+      octaveShift: settings.octaveShift,
+      semitoneTranspose: settings.semitoneTranspose,
+    };
+    if (settings.trackRoutingMode !== undefined) {
+      nextEntry.trackRoutingMode = settings.trackRoutingMode;
+    }
+    if (settings.lowerTrackIndex !== undefined) {
+      nextEntry.lowerTrackIndex = settings.lowerTrackIndex;
+    }
+    if (settings.upperTrackIndex !== undefined) {
+      nextEntry.upperTrackIndex = settings.upperTrackIndex;
+    }
     const nextMap = {
       ...current.songSettings,
-      [songId]: {
-        leadTrackIndex: settings.leadTrackIndex,
-        octaveShift: settings.octaveShift,
-        semitoneTranspose: settings.semitoneTranspose,
-      },
+      [songId]: nextEntry,
     };
     return savePreferences({ songSettings: nextMap });
   }
@@ -376,6 +460,7 @@ export function createLocalStore({ storage } = {}) {
   function recordCompletedRun({
     songId,
     leadTrackIndex = 0,
+    trackKey = null,
     instrumentId = 'strings',
     playMode = 'realtime',
     score = 0,
@@ -383,7 +468,7 @@ export function createLocalStore({ storage } = {}) {
     maxCombo = 0,
     tempoPct = 100,
   }) {
-    const key = buildScoreKey({ songId, leadTrackIndex, instrumentId, playMode });
+    const key = buildScoreKey({ songId, leadTrackIndex, trackKey, instrumentId, playMode });
     const scores = loadScoresMap();
     const prev = scores[key] ?? null;
     const cleanScore = Math.max(0, Math.round(Number(score) || 0));
@@ -438,6 +523,9 @@ export function createLocalStore({ storage } = {}) {
     savePreferences,
     getMicSettings,
     saveMicSettings,
+    getCalibrationProfile,
+    saveCalibrationProfile,
+    deleteCalibrationProfile,
     saveSongSettings,
     getSongSettings,
     getBestScore,

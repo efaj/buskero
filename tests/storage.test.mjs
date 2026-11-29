@@ -246,4 +246,36 @@ test('localStore isolates micSettings per instrument and migrates legacy flat ca
     '30_cg_wheatstone',
   );
   assert.equal(store.getMicSettings('concertina').clarityThreshold, 0.92);
+
+  // Split-track per-song persistence & trackKey personal record isolation
+  store.saveSongSettings('wellerman-shanty', {
+    leadTrackIndex: 0,
+    octaveShift: 0,
+    semitoneTranspose: 0,
+    trackRoutingMode: 'split_tracks',
+    lowerTrackIndex: 1,
+    upperTrackIndex: 0,
+  });
+  assert.deepEqual(store.getSongSettings('wellerman-shanty'), {
+    leadTrackIndex: 0,
+    octaveShift: 0,
+    semitoneTranspose: 0,
+    trackRoutingMode: 'split_tracks',
+    lowerTrackIndex: 1,
+    upperTrackIndex: 0,
+  });
+
+  const expPrefs = store.savePreferences({ concertinaPolyphonyMode: 'polyphonic_experimental' });
+  assert.equal(expPrefs.concertinaPolyphonyMode, 'polyphonic_experimental');
+
+  assert.notEqual(
+    buildScoreKey({ songId: 'wellerman-shanty', leadTrackIndex: 0, instrumentId: 'concertina', playMode: 'realtime' }),
+    buildScoreKey({
+      songId: 'wellerman-shanty',
+      leadTrackIndex: 0,
+      trackKey: 's1-0',
+      instrumentId: 'concertina',
+      playMode: 'realtime',
+    }),
+  );
 });
