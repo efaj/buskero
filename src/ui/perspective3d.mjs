@@ -84,13 +84,14 @@ export function computeNormalizedLaneSpans(config) {
   }
 
   const lanes = config.lanes;
-  const gapNorm = config.id === 'saxophone' ? 0.022 : 0;
+  const gapBeforeLane = config.centerGapBeforeLane ?? (config.id === 'saxophone' ? 6 : -1);
+  const gapNorm = gapBeforeLane >= 0 ? (config.centerGapNorm ?? (config.id === 'saxophone' ? 0.022 : 0)) : 0;
   const usable = 1 - gapNorm;
   const totalWeight = lanes.reduce((sum, l) => sum + (l.widthWeight ?? 1), 0);
 
   let cursor = 0;
   return lanes.map((lane, idx) => {
-    if (config.id === 'saxophone' && idx === 6) {
+    if (gapBeforeLane >= 0 && idx === gapBeforeLane) {
       cursor += gapNorm;
     }
     const uWidth = ((lane.widthWeight ?? 1) / totalWeight) * usable;

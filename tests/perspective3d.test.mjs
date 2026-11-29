@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { getHighwayConfig as getConcertinaConfig } from '../src/instruments/concertina.mjs';
 import { getHighwayConfig as getPianoConfig } from '../src/instruments/piano.mjs';
 import { getHighwayConfig as getSaxConfig } from '../src/instruments/saxophone.mjs';
 import { getHighwayConfig as getStringsConfig } from '../src/instruments/strings.mjs';
@@ -43,7 +44,7 @@ test('projectDeckPoint and unprojectScreenToDeck invert cleanly for 3D piano key
 });
 
 test('computeNormalizedLaneSpans preserves left-to-right monotonic ordering across all instruments', () => {
-  for (const cfg of [getStringsConfig(), getSaxConfig(), getPianoConfig()]) {
+  for (const cfg of [getStringsConfig(), getSaxConfig(), getConcertinaConfig(), getPianoConfig()]) {
     const spans = computeNormalizedLaneSpans(cfg);
     assert.equal(spans.length, cfg.lanes.length);
     for (const s of spans) {
@@ -54,6 +55,13 @@ test('computeNormalizedLaneSpans preserves left-to-right monotonic ordering acro
       for (let i = 1; i < spans.length; i += 1) {
         assert.ok(spans[i].u0 >= spans[i - 1].u1 - 1e-9);
       }
+    }
+    if (cfg.id === 'concertina') {
+      assert.equal(spans.length, 10);
+      const centerGap = spans[5].u0 - spans[4].u1;
+      assert.ok(Math.abs(centerGap - 0.075) < 1e-6, 'concertina must reserve 0.075 bellows center gap');
+      assert.ok(spans[0].uWidth < spans[1].uWidth, 'L1 reach column must be 80% of inner finger width');
+      assert.ok(spans[9].uWidth < spans[8].uWidth, 'R10 reach column must be 80% of inner finger width');
     }
   }
 });

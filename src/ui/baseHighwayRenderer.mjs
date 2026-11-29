@@ -116,13 +116,14 @@ export function computeLaneGeometries(config, plotX, plotW) {
   }
 
   const lanes = config.lanes;
-  const gapBetweenHands = config.id === 'saxophone' ? 14 : 0;
+  const gapBeforeLane = config.centerGapBeforeLane ?? (config.id === 'saxophone' ? 6 : -1);
+  const gapBetweenHands = gapBeforeLane >= 0 ? (config.centerGapPx ?? (config.id === 'saxophone' ? 14 : 0)) : 0;
   const usableW = plotW - gapBetweenHands;
   const totalWeight = lanes.reduce((sum, l) => sum + (l.widthWeight ?? 1), 0);
 
   let cursorX = plotX;
   return lanes.map((lane, idx) => {
-    if (config.id === 'saxophone' && idx === 6) {
+    if (gapBeforeLane >= 0 && idx === gapBeforeLane) {
       cursorX += gapBetweenHands;
     }
     const w = ((lane.widthWeight ?? 1) / totalWeight) * usableW;
@@ -278,6 +279,59 @@ export function drawIntonationGauge(ctx, plotX, plotW, gaugeY, detectedPitch, re
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(readoutText, plotX + plotW / 2, gaugeY + 22);
+}
+
+export function drawConcertinaHeaderHud(
+  ctx,
+  { width, headerH, direction, upcomingAirCue, detectedPitch, palette, isDark },
+) {
+  ctx.save();
+  ctx.fillStyle = palette.headerBg;
+  ctx.fillRect(0, 0, width, headerH);
+
+  const dirColor = direction === 'pull' ? '#00b4ff' : direction === 'push' ? '#ff6b2b' : '#94a3b8';
+  const dirText = direction === 'pull' ? '◄► PULL' : direction === 'push' ? '►◄ PUSH' : 'CONCERTINA (MIC)';
+  const pillW = Math.min(176, width * 0.28);
+  const pillX = 20;
+  const pillY = headerH / 2 - 14;
+  roundRectPath(ctx, pillX, pillY, pillW, 28, 14);
+  ctx.fillStyle = direction ? dirColor : isDark ? '#1e293b' : '#cbd5e1';
+  ctx.fill();
+  ctx.fillStyle = direction ? '#090d16' : palette.text;
+  ctx.font = '800 12px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(dirText, pillX + pillW / 2, headerH / 2 + 0.5);
+
+  if (upcomingAirCue) {
+    const airX = pillX + pillW + 10;
+    roundRectPath(ctx, airX, pillY, 108, 28, 14);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fill();
+    ctx.fillStyle = '#090d16';
+    ctx.font = '800 11px system-ui, -apple-system, sans-serif';
+    ctx.fillText(upcomingAirCue.label || '[AIR] Cue', airX + 54, headerH / 2 + 0.5);
+  }
+
+  let pitchLabel = 'Mic: Play Concertina (Real Acoustic Pitch)';
+  if (detectedPitch) {
+    const sign = detectedPitch.centsOff > 0 ? '+' : '';
+    pitchLabel = `Detected: ${detectedPitch.noteName} (${sign}${detectedPitch.centsOff}¢ · ${Math.round(detectedPitch.frequencyHz)} Hz)`;
+  }
+
+  ctx.fillStyle = detectedPitch ? (isDark ? '#f8fafc' : '#0f172a') : palette.muted;
+  ctx.font = detectedPitch ? '700 12px system-ui, sans-serif' : '600 12px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(pitchLabel, width - 20, headerH / 2 + 0.5);
+
+  ctx.strokeStyle = palette.divider;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(16, headerH);
+  ctx.lineTo(width - 16, headerH);
+  ctx.stroke();
+  ctx.restore();
 }
 
 /**
