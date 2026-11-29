@@ -557,6 +557,43 @@ test('Concertina 2D and 3D renderers render 2-row/3-row hurdles, additive sustai
       assert.ok(drawCalls.fillText.some(([t]) => String(t) === '» R6'));
     }
 
+    // Multi-rung same-column double stop (L4 Inner+Home) & multi-pitch detected chord readout
+    const doubleStop = mapConcertinaSequence(
+      [
+        { midi: 72, startTime: 0.4, endTime: 1.0, duration: 0.6, handRole: 'lh' },
+        { midi: 65, startTime: 0.4, endTime: 1.0, duration: 0.6, handRole: 'lh' },
+      ],
+      { concertinaPreset: '20_cg', polyphonyMode: 'polyphonic_experimental' },
+    );
+    const renderedDouble = doubleStop.mappedNotes.map((n, idx) => ({ ...n, id: idx, status: 'pending' }));
+    const multiFrame = {
+      config: doubleStop.config,
+      notes: renderedDouble,
+      songTime: 0.35,
+      bpm: 112,
+      activeMidiKeys: new Set(),
+      detectedPitch: {
+        nearestMidi: 65,
+        noteName: 'F4',
+        centsOff: 2,
+        frequencyHz: 349.2,
+        confidence: 0.9,
+        detectedPitches: [
+          { midi: 65, noteName: 'F4' },
+          { midi: 72, noteName: 'C5' },
+        ],
+      },
+      gameSnapshot: { isWaiting: false, waitNotes: [], lastJudgment: null, songTime: 0.35 },
+      hitEffects: [],
+    };
+    drawCalls.fillText.length = 0;
+    r2d.render(multiFrame);
+    assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'Detected: F4 + C5'));
+    drawCalls.fillText.length = 0;
+    r3d.render(multiFrame);
+    assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'Detected: F4 + C5'));
+    assert.equal(drawCalls.fillText.filter(([t]) => String(t) === '« L4').length, 1);
+
     r3d.dispose();
     r2d.dispose();
   } finally {

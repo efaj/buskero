@@ -515,8 +515,15 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     this.lastLaneSpans = laneSpans;
 
     const liveMidiSet = new Set(activeMidiKeys ?? []);
+    const detectedMidiSet = new Set();
     if (detectedPitch && detectedPitch.confidence >= 0.6) {
       liveMidiSet.add(detectedPitch.nearestMidi);
+      detectedMidiSet.add(detectedPitch.nearestMidi);
+      for (const p of detectedPitch.detectedPitches ?? []) {
+        const pm = p.nearestMidi ?? p.midi;
+        liveMidiSet.add(pm);
+        detectedMidiSet.add(pm);
+      }
     }
 
     const activeLaneSet = new Set();
@@ -527,13 +534,16 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       for (const s of laneSpans) {
         if (liveMidiSet.has(s.midi)) activeLaneSet.add(s.index);
       }
-    } else if (detectedPitch && detectedPitch.confidence >= 0.6) {
+    } else if (detectedMidiSet.size > 0) {
       for (const n of notes) {
-        if (Math.abs(n.startTime - songTime) <= 0.45 && n.targetMidi === detectedPitch.nearestMidi) {
+        if (Math.abs(n.startTime - songTime) <= 0.45 && detectedMidiSet.has(n.targetMidi)) {
           const nRgb = hexToRgb(n.color);
           if (n.stringId) activeStringIds.add(n.stringId);
-          if (isConcertina && n.rowIndex != null && laneSpans[n.primaryLane]) {
-            highlightedConcertinaRows.set(`${laneSpans[n.primaryLane].hand}:${n.rowIndex}`, nRgb);
+          if (isConcertina && laneSpans[n.primaryLane]) {
+            const hand = laneSpans[n.primaryLane].hand;
+            for (const rIdx of n.activeRowIndices ?? [n.rowIndex]) {
+              if (rIdx != null) highlightedConcertinaRows.set(`${hand}:${rIdx}`, nRgb);
+            }
           }
           for (const idx of n.laneIndices ?? []) {
             activeLaneSet.add(idx);
@@ -552,8 +562,11 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       const wnRgb = hexToRgb(wn.color);
       if (!waitPrimaryColor) waitPrimaryColor = wnRgb;
       if (wn.stringId) targetStringIds.add(wn.stringId);
-      if (isConcertina && wn.rowIndex != null && laneSpans[wn.primaryLane]) {
-        highlightedConcertinaRows.set(`${laneSpans[wn.primaryLane].hand}:${wn.rowIndex}`, wnRgb);
+      if (isConcertina && laneSpans[wn.primaryLane]) {
+        const hand = laneSpans[wn.primaryLane].hand;
+        for (const rIdx of wn.activeRowIndices ?? [wn.rowIndex]) {
+          if (rIdx != null) highlightedConcertinaRows.set(`${hand}:${rIdx}`, wnRgb);
+        }
       }
       for (const idx of wn.laneIndices ?? []) {
         targetLaneSet.add(idx);
@@ -583,10 +596,13 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         if (n.endTime < songTime - 0.08) continue;
         if (n.startTime > songTime + 0.65) break;
         activeDirection = n.direction ?? null;
-        if (n.rowIndex != null && laneSpans[n.primaryLane] && n.startTime <= songTime + 0.5) {
-          const handKey = `${laneSpans[n.primaryLane].hand}:${n.rowIndex}`;
-          if (!highlightedConcertinaRows.has(handKey)) {
-            highlightedConcertinaRows.set(handKey, hexToRgb(n.color));
+        if (laneSpans[n.primaryLane] && n.startTime <= songTime + 0.5) {
+          for (const rIdx of n.activeRowIndices ?? [n.rowIndex]) {
+            if (rIdx == null) continue;
+            const handKey = `${laneSpans[n.primaryLane].hand}:${rIdx}`;
+            if (!highlightedConcertinaRows.has(handKey)) {
+              highlightedConcertinaRows.set(handKey, hexToRgb(n.color));
+            }
           }
         }
         break;
@@ -595,10 +611,13 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       for (const n of notes) {
         if (n.status !== 'pending' || n.startTime < songTime - 0.08) continue;
         if (n.startTime > songTime + 0.5) break;
-        if (n.rowIndex != null && laneSpans[n.primaryLane]) {
-          const handKey = `${laneSpans[n.primaryLane].hand}:${n.rowIndex}`;
-          if (!highlightedConcertinaRows.has(handKey)) {
-            highlightedConcertinaRows.set(handKey, hexToRgb(n.color));
+        if (laneSpans[n.primaryLane]) {
+          for (const rIdx of n.activeRowIndices ?? [n.rowIndex]) {
+            if (rIdx == null) continue;
+            const handKey = `${laneSpans[n.primaryLane].hand}:${rIdx}`;
+            if (!highlightedConcertinaRows.has(handKey)) {
+              highlightedConcertinaRows.set(handKey, hexToRgb(n.color));
+            }
           }
         }
       }
@@ -842,7 +861,7 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
           note.status === 'miss' ? 0.32 : note.status === 'perfect' || note.status === 'good' ? 0.52 : 1;
         const alpha = note.unscored ? baseAlpha * 0.8 : baseAlpha;
 
-        if (!note.unscored && note.chordGroupId) {
+        if (!note.unscored && note.chordGroupId && !note.mergedIntoColumnCard) {
           const siblings = groupNotes.get(note.chordGroupId) ?? [];
           if (siblings.length > 1) {
             this._emitConcertinaChordTieBar(siblings, {
@@ -855,6 +874,8 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
             });
           }
         }
+
+        if (note.mergedIntoColumnCard) return;
 
         this._emitConcertinaNoteHurdle(note, {
           zNear,
@@ -1049,25 +1070,31 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         continue;
       }
       if (isConcertina) {
-        const effRow = Math.max(0, Math.min(rowCount - 1, Number(eff.rowIndex ?? 1)));
-        const hCenter = rackMetrics.hForRowIndex(effRow);
-        const halfPulse = 4 + (1 - eff.life) * 4;
-        for (const laneIdx of eff.laneIndices ?? []) {
-          const span = laneSpans[laneIdx];
-          if (!span) continue;
-          const expandU = (1 - eff.life) * 0.015;
-          this._emitExtrudedPrism(
-            span.u0 - expandU,
-            span.u1 + expandU,
-            -0.005,
-            0.006,
-            Math.max(1, hCenter - halfPulse),
-            hCenter + halfPulse,
-            effRgb,
-            Math.max(0, eff.life * 0.85),
-            layout,
-            bgRgb,
-          );
+        const effRows =
+          Array.isArray(eff.activeRowIndices) && eff.activeRowIndices.length > 0
+            ? eff.activeRowIndices
+            : [eff.rowIndex ?? 1];
+        for (const rIdx of effRows) {
+          const effRow = Math.max(0, Math.min(rowCount - 1, Number(rIdx)));
+          const hCenter = rackMetrics.hForRowIndex(effRow);
+          const halfPulse = 4 + (1 - eff.life) * 4;
+          for (const laneIdx of eff.laneIndices ?? []) {
+            const span = laneSpans[laneIdx];
+            if (!span) continue;
+            const expandU = (1 - eff.life) * 0.015;
+            this._emitExtrudedPrism(
+              span.u0 - expandU,
+              span.u1 + expandU,
+              -0.005,
+              0.006,
+              Math.max(1, hCenter - halfPulse),
+              hCenter + halfPulse,
+              effRgb,
+              Math.max(0, eff.life * 0.85),
+              layout,
+              bgRgb,
+            );
+          }
         }
         continue;
       }
@@ -1360,60 +1387,66 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     if (!span) return;
 
     const rCount = rackMetrics.rowCount;
-    const activeRow = Math.max(0, Math.min(rCount - 1, Number(note.rowIndex ?? 1)));
+    const activeRows =
+      Array.isArray(note.activeRowIndices) && note.activeRowIndices.length > 0
+        ? note.activeRowIndices.map((r) => Math.max(0, Math.min(rCount - 1, Number(r))))
+        : [Math.max(0, Math.min(rCount - 1, Number(note.rowIndex ?? 1)))];
+    const activeRowSet = new Set(activeRows);
     const inset = span.uWidth * 0.09;
     const u0 = span.u0 + inset;
     const u1 = span.u1 - inset;
     const dirRgb = hexToRgb(note.color);
-    const activeH = rackMetrics.hForRowIndex(activeRow);
 
-    // 1. Vibrant Additive Sustain Tail framed by thin solid outer rails
+    // 1. Vibrant Additive Sustain Tail(s) framed by thin solid outer rails
     if (zEnd > zNear + 0.025) {
       const uMid = (u0 + u1) * 0.5;
       const coreHalfU = Math.max(0.005, (u1 - u0) * 0.22);
       const railHalfU = coreHalfU * 1.32;
       const railRgb = isDark ? hexToRgb('#3e4a63') : hexToRgb('#64748b');
 
-      this._emitExtrudedPrismToBatch(
-        this.batch,
-        uMid - railHalfU,
-        uMid - coreHalfU,
-        zNear + 0.008,
-        zEnd,
-        activeH - 2.2,
-        activeH + 2.2,
-        railRgb,
-        alpha * 0.65,
-        layout,
-        bgRgb,
-      );
-      this._emitExtrudedPrismToBatch(
-        this.batch,
-        uMid + coreHalfU,
-        uMid + railHalfU,
-        zNear + 0.008,
-        zEnd,
-        activeH - 2.2,
-        activeH + 2.2,
-        railRgb,
-        alpha * 0.65,
-        layout,
-        bgRgb,
-      );
-      this._emitExtrudedPrismToBatch(
-        this.additiveBatch,
-        uMid - coreHalfU,
-        uMid + coreHalfU,
-        zNear + 0.008,
-        zEnd,
-        activeH - 3.2,
-        activeH + 3.2,
-        dirRgb,
-        note.unscored ? alpha * 0.42 : alpha * 0.72,
-        layout,
-        bgRgb,
-        true,
-      );
+      for (const aRow of activeRows) {
+        const activeH = rackMetrics.hForRowIndex(aRow);
+        this._emitExtrudedPrismToBatch(
+          this.batch,
+          uMid - railHalfU,
+          uMid - coreHalfU,
+          zNear + 0.008,
+          zEnd,
+          activeH - 2.2,
+          activeH + 2.2,
+          railRgb,
+          alpha * 0.65,
+          layout,
+          bgRgb,
+        );
+        this._emitExtrudedPrismToBatch(
+          this.batch,
+          uMid + coreHalfU,
+          uMid + railHalfU,
+          zNear + 0.008,
+          zEnd,
+          activeH - 2.2,
+          activeH + 2.2,
+          railRgb,
+          alpha * 0.65,
+          layout,
+          bgRgb,
+        );
+        this._emitExtrudedPrismToBatch(
+          this.additiveBatch,
+          uMid - coreHalfU,
+          uMid + coreHalfU,
+          zNear + 0.008,
+          zEnd,
+          activeH - 3.2,
+          activeH + 3.2,
+          dirRgb,
+          note.unscored ? alpha * 0.42 : alpha * 0.72,
+          layout,
+          bgRgb,
+          true,
+        );
+      }
     }
 
     // 2. Camera-facing -0.25 rad tilted backing card & neutral charcoal side posts
@@ -1477,8 +1510,8 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       const hCenter = rackMetrics.hForRowIndex(row);
       const zRow = zNear + rackMetrics.zTiltForHeight(hCenter);
 
-      if (row === activeRow) {
-        // Active rung: 3x thicker, nudged forward in Z, unlit Push/Pull vibrant color
+      if (activeRowSet.has(row)) {
+        // Active rung(s): 3x thicker, nudged forward in Z, unlit Push/Pull vibrant color
         this._emitExtrudedPrismToBatch(
           this.batch,
           rungU0,
@@ -1847,7 +1880,11 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         ctx.font = `800 ${Math.max(8, Math.round(10 * scale))}px system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const label = note.fingerHint ? `${note.noteName}·F${note.fingerHint}` : note.noteName;
+        const label = note.secondaryBadge
+          ? `${note.noteName}·${note.secondaryBadge}`
+          : note.fingerHint
+            ? `${note.noteName}·F${note.fingerHint}`
+            : note.noteName;
         ctx.fillText(label, center.x, center.y);
       }
 
