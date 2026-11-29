@@ -2,7 +2,12 @@ import { MidiInputController } from './audio/midiInput.mjs';
 import { MicrophoneInputController } from './audio/pitchDetector.mjs';
 import { SynthEngine } from './audio/synthEngine.mjs';
 import { GameEngine } from './game/gameEngine.mjs';
-import { getInstrumentModule } from './instruments/index.mjs';
+import {
+  autoFitConcertinaOctave,
+  classifyConcertinaCalibrationNote,
+  getConcertinaPreset,
+} from './instruments/concertinaLayout.mjs';
+import { mapTrackNotesToHighway } from './instruments/index.mjs';
 import { autoFitSaxOctave, classifySaxCalibrationNote, midiToSaxNoteName } from './instruments/saxophone.mjs';
 import { STRINGS_PRESETS } from './instruments/strings.mjs';
 import { midiToNoteName, parseMidiBuffer, recommendLeadTrack } from './midi/midiParser.mjs';
@@ -22,7 +27,9 @@ const gpuCapability = detect3DCapability();
 const frameBudgetMonitor = new FrameBudgetMonitor({ maxFrameMs: 45, windowSize: 90 });
 
 function getMicInstrumentKey(instrumentId = state.instrumentId) {
-  return instrumentId === 'saxophone' ? 'saxophone' : 'strings';
+  if (instrumentId === 'saxophone') return 'saxophone';
+  if (instrumentId === 'concertina') return 'concertina';
+  return 'strings';
 }
 
 const initialMicProfile = savedPrefs.micSettings[getMicInstrumentKey(savedPrefs.instrumentId)];
@@ -35,6 +42,9 @@ const state = {
   stringsPreset: savedPrefs.stringsPreset,
   saxTransposition: savedPrefs.saxTransposition,
   stringsPreferFourth: savedPrefs.stringsPreferFourth,
+  concertinaPreset: savedPrefs.concertinaPreset,
+  concertinaSolverMode: savedPrefs.concertinaSolverMode,
+  concertinaPolyphonyMode: savedPrefs.concertinaPolyphonyMode,
   playMode: savedPrefs.playMode,
   tempoPct: savedPrefs.tempoPct,
   lookaheadSec: savedPrefs.lookaheadSec,
@@ -60,16 +70,19 @@ const state = {
   micSettings: {
     strings: { ...savedPrefs.micSettings.strings },
     saxophone: { ...savedPrefs.micSettings.saxophone },
+    concertina: { ...savedPrefs.micSettings.concertina },
   },
   rmsThreshold: initialMicProfile.rmsThreshold,
   tuningOffsetCents: initialMicProfile.tuningOffsetCents,
   roomFilterEnabled: initialMicProfile.roomFilterEnabled,
+  clarityThreshold: savedPrefs.micSettings.concertina.clarityThreshold ?? 0.78,
   leadGuideUserOverride: savedPrefs.leadGuideUserOverride,
   lastFrameTime: 0,
   lastSimTime: 0,
   latestPitch: null,
   latestRms: 0,
   saxCalibrating: false,
+  concertinaCalibrating: false,
 };
 
 const els = {
@@ -119,6 +132,16 @@ const els = {
   saxAutofitBtn: document.getElementById('sax-autofit-btn'),
   saxCalibrateBtn: document.getElementById('sax-calibrate-btn'),
   saxCalibrateStatus: document.getElementById('sax-calibrate-status'),
+  concertinaOptions: document.getElementById('concertina-options'),
+  concertinaPresetSelect: document.getElementById('concertina-preset-select'),
+  concertinaSolverSelect: document.getElementById('concertina-solver-mode'),
+  concertinaPolyphonySelect: document.getElementById('concertina-polyphony-select'),
+  concertinaAutofitBtn: document.getElementById('concertina-autofit-btn'),
+  concertinaCalibrateBtn: document.getElementById('concertina-calibrate-btn'),
+  concertinaCalibrateStatus: document.getElementById('concertina-calibrate-status'),
+  concertinaClarityRow: document.getElementById('concertina-clarity-row'),
+  concertinaClaritySlider: document.getElementById('concertina-clarity-slider'),
+  concertinaClarityOutput: document.getElementById('concertina-clarity-output'),
   pianoOptions: document.getElementById('piano-options'),
   midiDeviceSummary: document.getElementById('midi-device-summary'),
   micToggleBtn: document.getElementById('mic-toggle-btn'),
@@ -216,7 +239,7 @@ const viewSwitcher = createHighwayViewSwitcher({
 state.activeViewMode = viewSwitcher.activeMode;
 
 function isMicInstrument(instrumentId) {
-  return instrumentId === 'strings' || instrumentId === 'saxophone';
+  return instrumentId === 'strings' || instrumentId === 'saxophone' || instrumentId === 'concertina';
 }
 
 function formatSeconds(sec) {
@@ -265,6 +288,7 @@ function syncInstrumentPanels() {
   const isMic = isMicInstrument(state.instrumentId);
   els.stringsOptions.hidden = state.instrumentId !== 'strings';
   els.saxOptions.hidden = state.instrumentId !== 'saxophone';
+  els.concertinaOptions.hidden = state.instrumentId !== 'concertina';
   els.pianoOptions.hidden = state.instrumentId !== 'piano';
 
   // Strictly hide irrelevant input controls per instrument
@@ -278,6 +302,15 @@ function syncInstrumentPanels() {
   } else {
     midiInput.disableKeyboardFallback();
     midiInput.clearActiveKeys();
+  }
+}
+
+function syncConcertinaCalibrationLabel() {
+  const preset = getConcertinaPreset(state.concertinaPreset);
+  const ref = preset.calibrationRef;
+  if (!state.concertinaCalibrating) {
+    els.concertinaCalibrateBtn.textContent = `Calibrate Concertina (${ref.buttonLabel} — ${ref.noteName})`;
+    els.concertinaCalibrateStatus.textContent = `Play a steady ${ref.buttonLabel} (${ref.noteName}) on your acoustic concertina to calibrate reed tuning offset (A=440–445+ Hz).`;
   }
 }
 
@@ -299,13 +332,14 @@ function syncStringsLegendUI() {
 
 function syncMicProfileForInstrument(instrumentId = state.instrumentId) {
   const isMic = isMicInstrument(instrumentId);
+  els.concertinaClarityRow.hidden = instrumentId !== 'concertina';
   if (!isMic) {
     els.calibrationSummary.textContent = 'Audio Latency Calibration';
     return;
   }
 
   const key = getMicInstrumentKey(instrumentId);
-  const instName = key === 'saxophone' ? 'Saxophone' : 'Strings';
+  const instName = key === 'saxophone' ? 'Saxophone' : key === 'concertina' ? 'Concertina' : 'Strings';
   els.calibrationSummary.textContent = `Audio & ${instName} Mic Calibration`;
   els.gateLabel.textContent = `${instName} Mic Sensitivity Gate (RMS)`;
   els.tuningOffsetLabel.textContent = `${instName} Tuning Offset`;
@@ -314,6 +348,12 @@ function syncMicProfileForInstrument(instrumentId = state.instrumentId) {
   state.rmsThreshold = profile.rmsThreshold;
   state.tuningOffsetCents = profile.tuningOffsetCents;
   state.roomFilterEnabled = profile.roomFilterEnabled;
+  if (key === 'concertina') {
+    state.clarityThreshold = profile.clarityThreshold ?? 0.78;
+    els.concertinaClaritySlider.value = String(Math.round(state.clarityThreshold * 100));
+    els.concertinaClarityOutput.textContent = state.clarityThreshold.toFixed(2);
+    updateRangeProgressFallback(els.concertinaClaritySlider);
+  }
 
   els.gateSlider.value = String(Math.round(state.rmsThreshold * 1000));
   els.gateOutput.textContent = state.rmsThreshold.toFixed(3);
@@ -325,6 +365,7 @@ function syncMicProfileForInstrument(instrumentId = state.instrumentId) {
   mic.setCalibration({
     rmsThreshold: state.rmsThreshold,
     tuningOffsetCents: state.tuningOffsetCents,
+    clarityThreshold: key === 'concertina' ? state.clarityThreshold : 0,
   });
 }
 
@@ -618,34 +659,19 @@ function rebuildChartFromCurrentSong() {
 
   const tracks = state.parsedMidi.tracks;
   const leadTrack = tracks[state.leadTrackIndex] ?? tracks[0];
-  const mod = getInstrumentModule(state.instrumentId);
 
   const shiftedNotes = leadTrack.notes.map((n) => ({
     ...n,
     midi: Math.max(21, Math.min(108, n.midi + state.octaveShift * 12 + state.semitoneTranspose)),
   }));
 
-  const config = mod.getHighwayConfig({
-    notes: shiftedNotes,
+  const { mappedNotes, config } = mapTrackNotesToHighway(state.instrumentId, shiftedNotes, {
+    preferFourthFinger: state.stringsPreferFourth,
     stringsPreset: state.stringsPreset,
     saxTransposition: state.saxTransposition,
-  });
-
-  let prevMidi = null;
-  const mappedNotes = shiftedNotes.map((n) => {
-    const mapped = mod.mapNoteToHighway(n.midi, {
-      preferFourthFinger: state.stringsPreferFourth,
-      stringsPreset: state.stringsPreset,
-      saxTransposition: state.saxTransposition,
-      minKey: config.minKey,
-      maxKey: config.maxKey,
-      prevMidi,
-    });
-    prevMidi = n.midi;
-    return {
-      ...n,
-      ...mapped,
-    };
+    concertinaPreset: state.concertinaPreset,
+    solverMode: state.concertinaSolverMode,
+    polyphonyMode: state.concertinaPolyphonyMode,
   });
 
   const backingNotes = [];
@@ -705,11 +731,17 @@ function loadParsedSong(
     state.semitoneTranspose = savedSongCfg.semitoneTranspose;
   } else {
     state.semitoneTranspose = 0;
-    const rec = recommendLeadTrack(parsedMidi, state.instrumentId, { stringsPreset: state.stringsPreset });
+    const rec = recommendLeadTrack(parsedMidi, state.instrumentId, {
+      stringsPreset: state.stringsPreset,
+      concertinaPreset: state.concertinaPreset,
+    });
     state.leadTrackIndex = rec.leadTrackIndex;
     if (state.instrumentId === 'saxophone') {
       const leadTrack = parsedMidi.tracks[rec.leadTrackIndex];
       state.octaveShift = autoFitSaxOctave(leadTrack?.notes ?? [], state.saxTransposition);
+    } else if (state.instrumentId === 'concertina') {
+      const leadTrack = parsedMidi.tracks[rec.leadTrackIndex];
+      state.octaveShift = autoFitConcertinaOctave(leadTrack?.notes ?? [], state.concertinaPreset);
     } else {
       state.octaveShift = rec.suggestedOctaveShift;
     }
@@ -845,6 +877,7 @@ async function enableMicrophone({ auto = false } = {}) {
       roomFilterEnabled: state.roomFilterEnabled,
       rmsThreshold: state.rmsThreshold,
       tuningOffsetCents: state.tuningOffsetCents,
+      clarityThreshold: state.instrumentId === 'concertina' ? state.clarityThreshold : 0,
     });
     state.micActive = true;
     state.micAutoManaged = auto;
@@ -976,6 +1009,62 @@ async function calibrateSaxHorn() {
   setTimeout(poll, 45);
 }
 
+async function calibrateConcertinaReed() {
+  if (state.concertinaCalibrating) return;
+  if (!state.micActive) {
+    const ok = await enableMicrophone({ auto: false });
+    if (!ok) return;
+  }
+  await mic.resumeIfSuspended();
+  if (game.isPlaying) {
+    game.isPlaying = false;
+    synth.stopAllVoices();
+  }
+
+  const preset = getConcertinaPreset(state.concertinaPreset);
+  const ref = preset.calibrationRef;
+  state.concertinaCalibrating = true;
+  els.concertinaCalibrateBtn.disabled = true;
+  els.concertinaCalibrateBtn.textContent = `Listening… Hold ${ref.buttonLabel} (${ref.noteName})`;
+  els.concertinaCalibrateStatus.textContent = `Play a steady ${ref.buttonLabel} (${ref.noteName}) for ~1 second…`;
+
+  const samples = [];
+  const startedAt = performance.now();
+  const poll = () => {
+    const { pitch } = mic.samplePitch();
+    if (pitch && pitch.confidence >= 0.72) {
+      samples.push(pitch.rawMidiFloat);
+    }
+    if (performance.now() - startedAt < 950) {
+      setTimeout(poll, 45);
+      return;
+    }
+
+    state.concertinaCalibrating = false;
+    els.concertinaCalibrateBtn.disabled = false;
+    syncConcertinaCalibrationLabel();
+
+    if (samples.length < 4) {
+      els.concertinaCalibrateStatus.textContent = `Too quiet or unsteady — play ${ref.buttonLabel} (${ref.noteName}) clearly near the mic and try again.`;
+      return;
+    }
+
+    samples.sort((a, b) => a - b);
+    const medianRawMidi = samples[Math.floor(samples.length / 2)];
+    const result = classifyConcertinaCalibrationNote(medianRawMidi, state.concertinaPreset);
+    const sign = result.tuningOffsetCents > 0 ? '+' : '';
+
+    if (result.matchedReference) {
+      applyTuningOffsetCents(result.tuningOffsetCents, { persist: true, instrumentId: 'concertina' });
+      els.concertinaCalibrateStatus.textContent = `Calibrated: ${result.buttonLabel} (${result.expectedNoteName} · ~A=${result.estimatedA4Hz} Hz · ${sign}${result.tuningOffsetCents}¢ offset applied).`;
+    } else {
+      els.concertinaCalibrateStatus.textContent = `Heard ${result.nearestNoteName} — play ${result.buttonLabel} (${result.expectedNoteName}) so reed tuning can be calibrated.`;
+    }
+  };
+
+  setTimeout(poll, 45);
+}
+
 async function importMidiFiles(files, targetFolderPath = '') {
   if (!files || files.length === 0) return;
   const normFolder = normalizeFolderPath(targetFolderPath);
@@ -1035,12 +1124,17 @@ async function handleInstrumentChange(nextInstrumentId) {
   if (state.parsedMidi) {
     const savedSongCfg = localStore.getSongSettings(state.currentSongId);
     if (!savedSongCfg) {
-      const rec = recommendLeadTrack(state.parsedMidi, state.instrumentId, { stringsPreset: state.stringsPreset });
+      const rec = recommendLeadTrack(state.parsedMidi, state.instrumentId, {
+        stringsPreset: state.stringsPreset,
+        concertinaPreset: state.concertinaPreset,
+      });
       state.leadTrackIndex = rec.leadTrackIndex;
       state.octaveShift =
         state.instrumentId === 'saxophone'
           ? autoFitSaxOctave(state.parsedMidi.tracks[rec.leadTrackIndex]?.notes ?? [], state.saxTransposition)
-          : rec.suggestedOctaveShift;
+          : state.instrumentId === 'concertina'
+            ? autoFitConcertinaOctave(state.parsedMidi.tracks[rec.leadTrackIndex]?.notes ?? [], state.concertinaPreset)
+            : rec.suggestedOctaveShift;
     }
     rebuildChartFromCurrentSong();
     renderSongTree();
@@ -1172,6 +1266,10 @@ function applySavedPreferencesToUI() {
   syncStringsLegendUI();
   els.stringsFourthCheckbox.checked = state.stringsPreferFourth;
   els.saxTranspositionSelect.value = state.saxTransposition;
+  els.concertinaPresetSelect.value = state.concertinaPreset;
+  els.concertinaSolverSelect.value = state.concertinaSolverMode;
+  els.concertinaPolyphonySelect.value = state.concertinaPolyphonyMode;
+  syncConcertinaCalibrationLabel();
 
   els.backingVolSlider.value = String(savedPrefs.backingVolumePct);
   els.backingVolOutput.textContent = `${savedPrefs.backingVolumePct}%`;
@@ -1367,6 +1465,56 @@ function bindEvents() {
   });
 
   els.saxCalibrateBtn.addEventListener('click', calibrateSaxHorn);
+
+  els.concertinaPresetSelect.addEventListener('change', () => {
+    state.concertinaPreset = els.concertinaPresetSelect.value;
+    localStore.savePreferences({ concertinaPreset: state.concertinaPreset });
+    syncConcertinaCalibrationLabel();
+    if (state.parsedMidi && !localStore.getSongSettings(state.currentSongId)) {
+      const rec = recommendLeadTrack(state.parsedMidi, state.instrumentId, {
+        concertinaPreset: state.concertinaPreset,
+      });
+      state.leadTrackIndex = rec.leadTrackIndex;
+      state.octaveShift = autoFitConcertinaOctave(
+        state.parsedMidi.tracks[rec.leadTrackIndex]?.notes ?? [],
+        state.concertinaPreset,
+      );
+    }
+    rebuildChartFromCurrentSong();
+  });
+
+  els.concertinaSolverSelect.addEventListener('change', () => {
+    state.concertinaSolverMode = els.concertinaSolverSelect.value;
+    localStore.savePreferences({ concertinaSolverMode: state.concertinaSolverMode });
+    rebuildChartFromCurrentSong();
+  });
+
+  els.concertinaPolyphonySelect.addEventListener('change', () => {
+    state.concertinaPolyphonyMode = els.concertinaPolyphonySelect.value;
+    localStore.savePreferences({ concertinaPolyphonyMode: state.concertinaPolyphonyMode });
+    rebuildChartFromCurrentSong();
+  });
+
+  els.concertinaAutofitBtn.addEventListener('click', () => {
+    if (!state.parsedMidi) return;
+    const track = state.parsedMidi.tracks[state.leadTrackIndex];
+    state.octaveShift = autoFitConcertinaOctave(track?.notes ?? [], state.concertinaPreset);
+    persistCurrentSongSettings();
+    rebuildChartFromCurrentSong();
+  });
+
+  els.concertinaCalibrateBtn.addEventListener('click', calibrateConcertinaReed);
+
+  els.concertinaClaritySlider.addEventListener('input', () => {
+    const threshold = Number((Number(els.concertinaClaritySlider.value) / 100).toFixed(2));
+    state.clarityThreshold = threshold;
+    state.micSettings.concertina.clarityThreshold = threshold;
+    mic.setCalibration({ clarityThreshold: state.instrumentId === 'concertina' ? threshold : 0 });
+    els.concertinaClarityOutput.textContent = threshold.toFixed(2);
+    localStore.saveMicSettings('concertina', { clarityThreshold: threshold });
+    updateRangeProgressFallback(els.concertinaClaritySlider);
+  });
+
   els.micToggleBtn.addEventListener('click', toggleMicrophone);
 
   els.midiConnectBtn.addEventListener('click', async () => {
@@ -1454,16 +1602,21 @@ function bindEvents() {
     state.stringsPreset = resetPrefs.stringsPreset;
     state.saxTransposition = resetPrefs.saxTransposition;
     state.stringsPreferFourth = resetPrefs.stringsPreferFourth;
+    state.concertinaPreset = resetPrefs.concertinaPreset;
+    state.concertinaSolverMode = resetPrefs.concertinaSolverMode;
+    state.concertinaPolyphonyMode = resetPrefs.concertinaPolyphonyMode;
     state.playMode = resetPrefs.playMode;
     state.tempoPct = resetPrefs.tempoPct;
     state.lookaheadSec = resetPrefs.lookaheadSec;
     state.micSettings = {
       strings: { ...resetPrefs.micSettings.strings },
       saxophone: { ...resetPrefs.micSettings.saxophone },
+      concertina: { ...resetPrefs.micSettings.concertina },
     };
     state.rmsThreshold = resetPrefs.rmsThreshold;
     state.tuningOffsetCents = resetPrefs.tuningOffsetCents;
     state.roomFilterEnabled = resetPrefs.roomFilterEnabled;
+    state.clarityThreshold = resetPrefs.micSettings.concertina.clarityThreshold ?? 0.78;
     applySavedPreferencesToUI();
     syncInstrumentPanels();
     switchHighwayRenderer(gpuCapability.recommendedMode, { persist: false });
@@ -1607,6 +1760,7 @@ function bindEvents() {
   });
 
   midiInput.onNoteEvent((ev) => {
+    if (state.instrumentId !== 'piano') return;
     if (ev.type === 'noteOn') {
       game.notifyMidiNoteOn(ev.midi);
       if (ev.source === 'keyboard') {
