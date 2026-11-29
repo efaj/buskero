@@ -239,6 +239,11 @@
                     <span class="legend-chip"><span class="shape-dot shape-triangle" aria-hidden="true">▲</span> A4</span>
                     <span class="legend-chip"><span class="shape-dot shape-star" aria-hidden="true">★</span> E5</span>
                   </div>
+                  <div class="input-actions">
+                    <button type="button" id="strings-calibrate-btn" class="btn primary btn-sm">Guided Strings Calibration…</button>
+                    <button type="button" id="strings-reset-cal-btn" class="btn secondary btn-sm" hidden>Reset</button>
+                  </div>
+                  <p class="helper-note" id="strings-calibrate-status" aria-live="polite">Step through each open string to calibrate peg intonation curve &amp; ambient mic gate.</p>
                 </div>
 
                 <div id="sax-options" class="option-group" hidden>
@@ -251,9 +256,10 @@
                   </select>
                   <div class="input-actions">
                     <button type="button" id="sax-autofit-btn" class="btn secondary btn-sm">Auto-Fit Octave</button>
-                    <button type="button" id="sax-calibrate-btn" class="btn primary btn-sm">Calibrate Horn (L1 'B')</button>
+                    <button type="button" id="sax-calibrate-btn" class="btn primary btn-sm">Guided Horn Calibration…</button>
+                    <button type="button" id="sax-reset-cal-btn" class="btn secondary btn-sm" hidden>Reset</button>
                   </div>
-                  <p class="helper-note" id="sax-calibrate-status">Play a steady written B4 (Left Index L1 only) to auto-detect horn transposition &amp; tuning offset.</p>
+                  <p class="helper-note" id="sax-calibrate-status" aria-live="polite">5-note guided sweep auto-detects horn key (L1 B4) and calibrates low-to-high bore tuning.</p>
                 </div>
 
                 <div id="concertina-options" class="option-group" hidden>
@@ -279,15 +285,17 @@
                       <select id="concertina-polyphony-select" class="text-control">
                         <option value="monophonic" selected>Monophonic Melody (Recommended)</option>
                         <option value="accompaniment_guides">Melody + Visual LH Guides (Unscored)</option>
+                        <option value="polyphonic_experimental">Full Polyphonic Chords (Experimental)</option>
                       </select>
                     </div>
                   </div>
 
                   <div class="input-actions">
                     <button type="button" id="concertina-autofit-btn" class="btn secondary btn-sm">Auto-Fit Octave</button>
-                    <button type="button" id="concertina-calibrate-btn" class="btn primary btn-sm">Calibrate Concertina (Home R6 Push — C5)</button>
+                    <button type="button" id="concertina-calibrate-btn" class="btn primary btn-sm">Guided Reed Calibration…</button>
+                    <button type="button" id="concertina-reset-cal-btn" class="btn secondary btn-sm" hidden>Reset</button>
                   </div>
-                  <p class="helper-note" id="concertina-calibrate-status" aria-live="polite">Play a steady Home R6 Push (C5) on your acoustic concertina to calibrate reed tuning offset (A=440–445+ Hz).</p>
+                  <p class="helper-note" id="concertina-calibrate-status" aria-live="polite">Guided per-reed sweep calibrates Home Row Push &amp; Pull reeds individually (plus optional Inner/Outer rows).</p>
                   <div class="legend-grid concertina-legend" aria-label="Concertina bellows direction key">
                     <span class="legend-chip"><span class="shape-dot shape-push" aria-hidden="true">» ● «</span> PUSH (In)</span>
                     <span class="legend-chip"><span class="shape-dot shape-pull" aria-hidden="true">« ● »</span> PULL (Out)</span>
@@ -297,6 +305,11 @@
 
                 <div id="piano-options" class="option-group" hidden>
                   <p class="helper-note" id="midi-device-summary">Checking Web MIDI availability…</p>
+                  <div class="input-actions">
+                    <button type="button" id="piano-calibrate-btn" class="btn primary btn-sm">Guided Piano Setup…</button>
+                    <button type="button" id="piano-reset-cal-btn" class="btn secondary btn-sm" hidden>Reset</button>
+                  </div>
+                  <p class="helper-note" id="piano-calibrate-status" aria-live="polite">Frame your physical keyboard span (Lowest–Highest MIDI key) and tap-calibrate audio latency.</p>
                   <p class="helper-note">Tip: Click the bottom piano keys or press keys <code>A–K</code> (<code>Z</code>/<code>X</code> to shift octave) to test without hardware.</p>
                 </div>
               </div>
@@ -378,7 +391,10 @@
                       </div>
                       <progress id="mic-level-meter" max="100" value="0" aria-label="Microphone input level"></progress>
                     </div>
-                    <p class="helper-note">Audio is analyzed live in local memory (AudioWorklet + Web Worker) and is never recorded or transmitted.</p>
+                    <p class="helper-note">Live DSP runs locally in RAM. Temporary audio snippets recorded during Guided Calibration stay in local IndexedDB and are deleted immediately after processing.</p>
+                  </div>
+                  <div class="input-actions">
+                    <button type="button" id="open-guided-calibration-btn" class="btn secondary btn-sm">Launch Guided Calibration Wizard…</button>
                   </div>
                 </div>
               </details>
@@ -529,7 +545,7 @@
       <section class="legal-section">
         <h3>Microphone &amp; Web MIDI Data</h3>
         <p class="helper-note">
-          When enabled for Strings or Saxophone, microphone audio is processed transiently in RAM via Web Audio (<code>AudioWorklet</code> + <code>Web Worker</code>) solely for real-time YIN pitch detection. Audio waveforms are never recorded, saved to disk, or sent off your device. Hardware Web MIDI events are read locally for note matching.
+          During gameplay for Strings, Saxophone, or Concertina, microphone audio is processed transiently in RAM via Web Audio (<code>AudioWorklet</code> + <code>Web Worker</code>) solely for pitch detection. During Guided Calibration, short local PCM snippets are buffered temporarily in IndexedDB (<code>buskero-calibration-scratch</code>) until calibration parameters are computed, then purged immediately and permanently (leaving 0 KB of audio on disk).
         </p>
       </section>
 
@@ -537,7 +553,7 @@
         <h3>Local Browser Storage (Under Your Control)</h3>
         <ul class="legal-list">
           <li><strong>Uploaded MIDI Songs (<code>IndexedDB</code>):</strong> Custom <code>.mid</code> / <code>.midi</code> files you import remain stored locally in your browser so they stay ready across reloads.</li>
-          <li><strong>Preferences &amp; Personal Scores (<code>localStorage</code>):</strong> Active instrument, folder tree state, 2D/3D view mode, mic &amp; horn calibration offsets, track transpose settings, and your own personal-best track scores are stored locally only.</li>
+          <li><strong>Preferences &amp; Personal Scores (<code>localStorage</code>):</strong> Active instrument, folder tree state, 2D/3D view mode, per-instrument calibration curves, track transpose settings, and your own personal-best track scores are stored locally only.</li>
         </ul>
         <p class="status-pill" id="legal-storage-summary">Inspecting local browser storage…</p>
         <div class="input-actions">
@@ -557,6 +573,141 @@
       <button type="submit" class="btn primary" autofocus>Close</button>
     </form>
   </dialog>
+
+  <dialog id="calibration-dialog" closedby="any" aria-labelledby="calibration-dialog-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="calibration-dialog-title">Guided Calibration</h2>
+        <p class="helper-note" id="calibration-dialog-subtitle">Concertina · 30-Button C/G</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="btn icon-btn" aria-label="Close Guided Calibration dialog">✕</button>
+      </form>
+    </div>
+
+    <div class="dialog-body">
+      <div id="calibration-row-bar" class="calibration-row-bar" hidden>
+        <button type="button" class="btn secondary btn-sm calibration-row-pill" data-row-id="home">
+          <span>Home Row</span>
+          <span class="row-count-badge" data-row-count>0/20</span>
+        </button>
+        <button type="button" class="btn secondary btn-sm calibration-row-pill" data-row-id="inner">
+          <span>Inner Row</span>
+          <span class="row-count-badge" data-row-count>0/20</span>
+        </button>
+        <button type="button" class="btn secondary btn-sm calibration-row-pill" data-row-id="outer">
+          <span>Outer Row</span>
+          <span class="row-count-badge" data-row-count>0/20</span>
+        </button>
+      </div>
+
+      <div id="calibration-step-strip" class="calibration-step-strip" role="list" aria-label="Calibration steps"></div>
+
+      <section id="calibration-stage-card" class="calibration-stage-card" aria-label="Current calibration step">
+        <div class="slider-head">
+          <span class="field-label" id="calibration-step-counter">Step 1 of 21</span>
+          <span class="status-pill" id="calibration-step-mode-badge">Listening…</span>
+        </div>
+
+        <h3 id="calibration-target-title" class="calibration-target-title">Room Noise Check</h3>
+        <p class="helper-note" id="calibration-target-hint">Stay silent for ~0.8s so Buskero measures room noise.</p>
+
+        <div id="calibration-hold-row" class="slider-row">
+          <div class="slider-head">
+            <span id="calibration-hold-label">Steady Hold</span>
+            <output id="calibration-hold-pct" for="calibration-hold-progress">0%</output>
+          </div>
+          <progress id="calibration-hold-progress" max="100" value="0" aria-label="Note capture hold progress"></progress>
+        </div>
+
+        <div id="calibration-tap-beats" class="calibration-tap-beats" hidden></div>
+
+        <div id="calibration-live-row" class="calibration-meter">
+          <div class="slider-head">
+            <span>Input Level &amp; Pitch</span>
+            <span id="calibration-live-readout">Listening (quiet)…</span>
+          </div>
+          <progress id="calibration-live-level-meter" max="100" value="0" aria-label="Calibration input level"></progress>
+        </div>
+
+        <p id="calibration-clipping-banner" class="calibration-clipping-banner" hidden>
+          ⚠ Mic signal clipped on peak — still usable for pitch, though backing slightly away improves tone matching.
+        </p>
+
+        <p id="calibration-step-feedback" class="helper-note" aria-live="polite"></p>
+
+        <div class="input-actions">
+          <button type="button" id="calibration-redo-btn" class="btn secondary btn-sm">↺ Redo Step</button>
+          <button type="button" id="calibration-skip-btn" class="btn secondary btn-sm">⏭ Skip</button>
+          <button type="button" id="calibration-pause-btn" class="btn secondary btn-sm">⏸ Pause</button>
+        </div>
+      </section>
+
+      <section id="calibration-summary-card" class="calibration-summary-card" hidden aria-label="Calibration summary">
+        <div class="slider-head">
+          <h3>Saved Calibration Profile</h3>
+          <span class="status-pill" data-state="active" id="calibration-scratch-badge">✓ Temp recordings deleted (0 KB retained)</span>
+        </div>
+        <p class="helper-note" id="calibration-summary-stats"></p>
+        <div id="calibration-detuned-wrap" hidden>
+          <span class="field-label">Detuned Notes (&gt; ±35¢ from A440 — compensated automatically):</span>
+          <ul id="calibration-detuned-list" class="calibration-detuned-list"></ul>
+        </div>
+      </section>
+    </div>
+
+    <div class="dialog-footer dialog-footer-split">
+      <button type="button" id="calibration-reset-preset-btn" class="btn danger-btn btn-sm">Reset Preset</button>
+      <div class="input-actions">
+        <button type="button" id="calibration-process-btn" class="btn primary btn-sm" disabled>Process &amp; Save Calibration</button>
+        <form method="dialog">
+          <button type="submit" class="btn secondary btn-sm">Close</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <template id="calibration-step-pill-template">
+    <button type="button" class="calibration-step-pill" role="listitem">
+      <span class="step-pill-icon" aria-hidden="true">○</span>
+      <span data-slot="label"></span>
+    </button>
+  </template>
+
+  <template id="calibration-detuned-item-template">
+    <li class="calibration-detuned-item">
+      <span data-slot="name"></span>
+      <span data-slot="cents"></span>
+    </li>
+  </template>
+
+  <template id="track-routing-row-template">
+    <fieldset class="track-routing-row">
+      <legend class="visually-hidden" data-slot="legend"></legend>
+      <div class="track-row-info">
+        <span class="track-row-title" data-slot="title"></span>
+        <span class="track-row-meta" data-slot="meta"></span>
+      </div>
+      <div class="segmented track-role-pills" data-slot="pills">
+        <label class="mode-pill" data-role-pill="highway">
+          <input type="radio" value="highway">
+          <span>★ Highway</span>
+        </label>
+        <label class="mode-pill" data-role-pill="backing">
+          <input type="radio" value="backing">
+          <span>Backing</span>
+        </label>
+        <label class="mode-pill" data-role-pill="lower">
+          <input type="radio" value="lower">
+          <span data-slot="lower-label">Lower</span>
+        </label>
+        <label class="mode-pill" data-role-pill="upper">
+          <input type="radio" value="upper">
+          <span data-slot="upper-label">Upper</span>
+        </label>
+      </div>
+    </fieldset>
+  </template>
 
   <script type="module" src="src/main.mjs"></script>
 </body>
