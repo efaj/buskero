@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  getHighwayConfig,
+  mapNoteToHighway,
+  mapSequenceToHighway,
+  solveConcertinaSequence,
+} from '../src/instruments/concertina.mjs';
+import {
   autoFitConcertinaOctave,
   CONCERTINA_COLUMNS,
   CONCERTINA_PRESETS,
@@ -63,6 +69,114 @@ test('Concertina 60-reed tables match authoritative Wheatstone C/G, Jeffries C/G
   const acc20 = getCandidatesForMidi('20_cg', 61);
   assert.ok(acc20.length > 0);
   assert.equal(acc20[0].exact, false);
+  const mappedAcc = mapNoteToHighway(61, { concertinaPreset: '20_cg' });
+  assert.equal(mappedAcc.targetMidi, 61);
+});
+
+test('Viterbi DP solver distinguishes Beginner Home Rows First vs Trad Flow smooth bellows and emits [AIR] cues', () => {
+  // Rapid eighth-note phrase using A4(69), G4(67), F#4(66), G4(67), E5(76), D5(74)
+  // Notice G4 exists on Home Push (R8) / Inner Push (L3) / Outer Pull (L4);
+  // A4 exists on Outer Push (L4) and Home Pull (L5); E5 is Home Push (R7) / Inner Pull (L5); D5 is Home Pull (R7) / Inner Push (L5)
+  const phrase = [
+    { midi: 76, startTime: 0.0, endTime: 0.2, duration: 0.2 }, // E5
+    { midi: 74, startTime: 0.2, endTime: 0.4, duration: 0.2 }, // D5 (Inner Push L5 avoids Pull flip if staying Push)
+    { midi: 71, startTime: 0.4, endTime: 0.6, duration: 0.2 }, // B4
+    { midi: 67, startTime: 0.6, endTime: 0.8, duration: 0.2 }, // G4
+    { midi: 79, startTime: 0.8, endTime: 1.0, duration: 0.2 }, // G5 (Home Push R8 OR Outer Pull R7)
+    { midi: 74, startTime: 1.0, endTime: 1.2, duration: 0.2 }, // D5
+  ];
+
+  const beginner = solveConcertinaSequence(phrase, {
+    concertinaPreset: '30_cg_wheatstone',
+    solverMode: 'beginner',
+  });
+  const tradFlow = solveConcertinaSequence(phrase, {
+    concertinaPreset: '30_cg_wheatstone',
+    solverMode: 'trad_flow',
+  });
+
+  assert.equal(beginner.mappedNotes.length, phrase.length);
+  assert.equal(tradFlow.mappedNotes.length, phrase.length);
+
+  // Beginner prefers inner/home rows cleanly whenever available (zero outer row overrides when avoidable)
+  const beginnerOuterCount = beginner.mappedNotes.filter((n) => n.rowId === 'outer').length;
+  assert.equal(beginnerOuterCount, 0);
+
+  // Count rapid flips in Trad Flow on a classic fast pull/push trap: F5(77)->G5(79)->A5(81)->G5(79)->F5(77)
+  // Home G5=Push, Outer G5=Pull -> Beginner flips Pull->Push->Pull->Push->Pull, whereas Trad Flow holds Pull using R7 Outer G5!
+  const pullTrap = [
+    { midi: 77, startTime: 0.0, endTime: 0.18, duration: 0.18 }, // F5 (Home Pull R8)
+    { midi: 79, startTime: 0.18, endTime: 0.36, duration: 0.18 }, // G5 (Outer Pull R7 or Home Push R8)
+    { midi: 81, startTime: 0.36, endTime: 0.54, duration: 0.18 }, // A5 (Home Pull R9)
+    { midi: 79, startTime: 0.54, endTime: 0.72, duration: 0.18 }, // G5
+    { midi: 77, startTime: 0.72, endTime: 0.9, duration: 0.18 }, // F5
+  ];
+  const trapBeginner = solveConcertinaSequence(pullTrap, {
+    concertinaPreset: '30_cg_wheatstone',
+    solverMode: 'beginner',
+  });
+  const trapTrad = solveConcertinaSequence(pullTrap, { concertinaPreset: '30_cg_wheatstone', solverMode: 'trad_flow' });
+
+  const countFlips = (notes) =>
+    notes.reduce((acc, n, i) => (i > 0 && n.direction !== notes[i - 1].direction ? acc + 1 : acc), 0);
+  assert.ok(countFlips(trapBeginner.mappedNotes) >= 4, 'beginner accepts flips to stay on home row');
+  assert.equal(countFlips(trapTrad.mappedNotes), 0, 'trad_flow holds PULL continuously via outer R7 G5');
+  assert.equal(trapTrad.mappedNotes[1].rowId, 'outer');
+  assert.equal(trapTrad.mappedNotes[1].direction, 'pull');
+
+  // Long unidirectional Pull run triggers [AIR] Close valve cue before exhaustion
+  const longPullRun = [];
+  for (let i = 0; i < 12; i += 1) {
+    const start = i * 0.45 + (i >= 6 ? 0.15 : 0); // Phrase rest gap right before note 6
+    longPullRun.push({
+      midi: i % 2 === 0 ? 77 : 74, // F5 / D5 (only Pull on RH Home row)
+      startTime: start,
+      endTime: start + 0.36,
+      duration: 0.36,
+    });
+  }
+  const { mappedNotes, config } = mapSequenceToHighway(longPullRun, {
+    concertinaPreset: '30_cg_wheatstone',
+    solverMode: 'beginner',
+  });
+  assert.equal(mappedNotes.length, 12);
+  assert.ok(config.airCues.length >= 1, 'must emit [AIR] valve cue on long pull run');
+  assert.equal(config.airCues[0].action, 'vent');
+  assert.equal(config.airCues[0].label, '[AIR] Close');
+  assert.ok(config.bellowsZones.length >= 1);
+});
+
+test('Concertina polyphony supports Monophonic Melody vs Melody + Visual LH Guides with same-direction tie-bars', () => {
+  const chordTrack = [
+    { midi: 72, startTime: 0.0, endTime: 0.5, duration: 0.5 }, // C5 (melody)
+    { midi: 60, startTime: 0.01, endTime: 0.5, duration: 0.49 }, // C4 (LH chord)
+    { midi: 48, startTime: 0.0, endTime: 0.5, duration: 0.5 }, // C3 (LH bass)
+  ];
+
+  const mono = solveConcertinaSequence(chordTrack, {
+    concertinaPreset: '30_cg_wheatstone',
+    polyphonyMode: 'monophonic',
+  });
+  assert.equal(mono.mappedNotes.length, 1);
+  assert.equal(mono.mappedNotes[0].targetMidi, 72);
+  assert.equal(mono.mappedNotes[0].unscored, false);
+
+  const guided = solveConcertinaSequence(chordTrack, {
+    concertinaPreset: '30_cg_wheatstone',
+    polyphonyMode: 'accompaniment_guides',
+  });
+  assert.equal(guided.mappedNotes.length, 3);
+  const primary = guided.mappedNotes[0];
+  assert.equal(primary.targetMidi, 72);
+  assert.equal(primary.unscored, false);
+  assert.ok(primary.chordGroupId);
+
+  for (const guide of guided.mappedNotes.slice(1)) {
+    assert.equal(guide.unscored, true);
+    assert.equal(guide.isGuide, true);
+    assert.equal(guide.direction, primary.direction, 'chord guides must share bellows direction');
+    assert.equal(guide.chordGroupId, primary.chordGroupId);
+  }
 });
 
 test('autoFitConcertinaOctave, calibration classifier, and waitPrompt match preset specifications', () => {
@@ -91,4 +205,10 @@ test('autoFitConcertinaOctave, calibration classifier, and waitPrompt match pres
   assert.equal(calGD.expectedMidi, 67);
   assert.equal(calGD.expectedNoteName, 'G4');
   assert.equal(calGD.tuningOffsetCents, -8);
+
+  const cfg20 = getHighwayConfig({ concertinaPreset: '20_cg' });
+  assert.equal(cfg20.rowCount, 2);
+  assert.equal(cfg20.centerGapBeforeLane, 5);
+  const noteC5 = mapNoteToHighway(72, { concertinaPreset: '30_cg_wheatstone' });
+  assert.match(noteC5.waitPrompt, /^PUSH • R6 Home \(C5\)$/);
 });
