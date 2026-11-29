@@ -1043,6 +1043,276 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     });
   }
 
+  _emitConcertinaBottomGate({ config, laneSpans, rackMetrics, highlightedConcertinaRows, layout, bgRgb, isDark }) {
+    if (laneSpans.length < 10) return;
+    const rows = config.rows ?? [];
+    const rCount = rackMetrics.rowCount;
+    const gateRgb = isDark ? [0.025, 0.04, 0.085] : [0.85, 0.89, 0.94];
+    const postRgb = isDark ? hexToRgb('#252c3d') : hexToRgb('#cbd5e1');
+    const postTrimRgb = isDark ? hexToRgb('#3e4a63') : hexToRgb('#94a3b8');
+    const idleRowRgb = isDark ? hexToRgb('#64748b') : hexToRgb('#64748b');
+
+    const lhU0 = laneSpans[0].u0;
+    const lhU1 = laneSpans[4].u1;
+    const rhU0 = laneSpans[5].u0;
+    const rhU1 = laneSpans[9].u1;
+
+    // Subtle upright backdrops on Left and Right stacks separately (leaving Center Bellows Channel open)
+    this._emitUprightQuad(lhU0, lhU1, 0, rackMetrics.frameBottomH, rackMetrics.frameTopH, gateRgb, 0.1, layout, bgRgb);
+    this._emitUprightQuad(rhU0, rhU1, 0, rackMetrics.frameBottomH, rackMetrics.frameTopH, gateRgb, 0.1, layout, bgRgb);
+
+    for (const [pU0, pU1, trimColor] of [
+      [-0.01, 0, postRgb],
+      [1, 1.01, postRgb],
+      [-0.003, 0, postTrimRgb],
+      [1, 1.003, postTrimRgb],
+      [lhU1, lhU1 + 0.004, postTrimRgb],
+      [rhU0 - 0.004, rhU0, postTrimRgb],
+    ]) {
+      this._emitExtrudedPrism(
+        pU0,
+        pU1,
+        -0.004,
+        0.004,
+        rackMetrics.frameBottomH,
+        rackMetrics.frameTopH,
+        trimColor,
+        0.95,
+        layout,
+        bgRgb,
+      );
+    }
+
+    for (let rowIdx = 0; rowIdx < rCount; rowIdx += 1) {
+      if (!rows[rowIdx]) continue;
+      const hCenter = rackMetrics.hForRowIndex(rowIdx);
+      for (const [hand, uStart, uEnd] of [
+        ['lh', lhU0, lhU1],
+        ['rh', rhU0, rhU1],
+      ]) {
+        const hitRgb = highlightedConcertinaRows.get(`${hand}:${rowIdx}`) ?? null;
+        const isLit = Boolean(hitRgb);
+        const halfH = isLit ? rackMetrics.rowPitchH * 0.21 : rackMetrics.rowPitchH * 0.12;
+        const barRgb = hitRgb ?? idleRowRgb;
+        const alpha = isLit ? 0.95 : 0.3;
+        this._emitExtrudedPrismToBatch(
+          this.batch,
+          uStart,
+          uEnd,
+          -0.003,
+          0.003,
+          hCenter - halfH,
+          hCenter + halfH,
+          barRgb,
+          alpha,
+          layout,
+          bgRgb,
+          isLit,
+        );
+      }
+    }
+  }
+
+  _emitConcertinaChordTieBar(siblings, { zNear, alpha, laneSpans, rackMetrics, layout, bgRgb }) {
+    let minU = 1;
+    let maxU = 0;
+    let totalH = 0;
+    let count = 0;
+    for (const sib of siblings) {
+      const span = laneSpans[sib.primaryLane];
+      if (!span) continue;
+      if (span.uCenter < minU) minU = span.uCenter;
+      if (span.uCenter > maxU) maxU = span.uCenter;
+      totalH += rackMetrics.hForRowIndex(sib.rowIndex ?? 1);
+      count += 1;
+    }
+    if (count < 2 || maxU <= minU) return;
+    const tieRgb = hexToRgb(siblings[0].color);
+    const avgH = totalH / count;
+    const zTie = zNear + rackMetrics.zTiltForHeight(avgH) + 0.003;
+    this._emitExtrudedPrismToBatch(
+      this.batch,
+      minU,
+      maxU,
+      zTie,
+      Math.min(1.06, zTie + 0.006),
+      avgH - 1.6,
+      avgH + 1.6,
+      tieRgb,
+      alpha * 0.82,
+      layout,
+      bgRgb,
+      true,
+    );
+  }
+
+  _emitConcertinaNoteHurdle(
+    note,
+    { zNear, zEnd, alpha, isWaitingTarget, laneSpans, rackMetrics, layout, bgRgb, isDark, hudLabels },
+  ) {
+    const span = laneSpans[note.primaryLane];
+    if (!span) return;
+
+    const rCount = rackMetrics.rowCount;
+    const activeRow = Math.max(0, Math.min(rCount - 1, Number(note.rowIndex ?? 1)));
+    const inset = span.uWidth * 0.09;
+    const u0 = span.u0 + inset;
+    const u1 = span.u1 - inset;
+    const dirRgb = hexToRgb(note.color);
+    const activeH = rackMetrics.hForRowIndex(activeRow);
+
+    // 1. Vibrant Additive Sustain Tail framed by thin solid outer rails
+    if (zEnd > zNear + 0.025) {
+      const uMid = (u0 + u1) * 0.5;
+      const coreHalfU = Math.max(0.005, (u1 - u0) * 0.22);
+      const railHalfU = coreHalfU * 1.32;
+      const railRgb = isDark ? hexToRgb('#3e4a63') : hexToRgb('#64748b');
+
+      this._emitExtrudedPrismToBatch(
+        this.batch,
+        uMid - railHalfU,
+        uMid - coreHalfU,
+        zNear + 0.008,
+        zEnd,
+        activeH - 2.2,
+        activeH + 2.2,
+        railRgb,
+        alpha * 0.65,
+        layout,
+        bgRgb,
+      );
+      this._emitExtrudedPrismToBatch(
+        this.batch,
+        uMid + coreHalfU,
+        uMid + railHalfU,
+        zNear + 0.008,
+        zEnd,
+        activeH - 2.2,
+        activeH + 2.2,
+        railRgb,
+        alpha * 0.65,
+        layout,
+        bgRgb,
+      );
+      this._emitExtrudedPrismToBatch(
+        this.additiveBatch,
+        uMid - coreHalfU,
+        uMid + coreHalfU,
+        zNear + 0.008,
+        zEnd,
+        activeH - 3.2,
+        activeH + 3.2,
+        dirRgb,
+        note.unscored ? alpha * 0.42 : alpha * 0.72,
+        layout,
+        bgRgb,
+        true,
+      );
+    }
+
+    // 2. Camera-facing -0.25 rad tilted backing card & neutral charcoal side posts
+    const topTiltZ = zNear + rackMetrics.zTiltForHeight(rackMetrics.frameTopH);
+    const bottomTiltZ = zNear + rackMetrics.zTiltForHeight(rackMetrics.frameBottomH);
+    const cardRgb = isDark ? [0.03, 0.048, 0.095] : [0.91, 0.94, 0.98];
+    this._emitUprightQuad(
+      u0,
+      u1,
+      bottomTiltZ + 0.004,
+      rackMetrics.frameBottomH,
+      rackMetrics.frameTopH,
+      cardRgb,
+      alpha * 0.88,
+      layout,
+      bgRgb,
+      topTiltZ + 0.004,
+    );
+
+    const postCharcoal = isDark ? hexToRgb('#2b303c') : hexToRgb('#64748b');
+    const postRgb = isWaitingTarget ? dirRgb : postCharcoal;
+    const postAlpha = isWaitingTarget ? alpha * 0.95 : alpha * 0.45;
+    const bracketW = Math.max(0.004, (u1 - u0) * 0.075);
+    const midH = (rackMetrics.frameBottomH + rackMetrics.frameTopH) * 0.5;
+    const zFrame = zNear + rackMetrics.zTiltForHeight(midH);
+
+    this._emitExtrudedPrismToBatch(
+      this.batch,
+      u0,
+      u0 + bracketW,
+      zFrame,
+      Math.min(1.06, zFrame + 0.006),
+      rackMetrics.frameBottomH,
+      rackMetrics.frameTopH,
+      postRgb,
+      postAlpha,
+      layout,
+      bgRgb,
+      isWaitingTarget,
+    );
+    this._emitExtrudedPrismToBatch(
+      this.batch,
+      u1 - bracketW,
+      u1,
+      zFrame,
+      Math.min(1.06, zFrame + 0.006),
+      rackMetrics.frameBottomH,
+      rackMetrics.frameTopH,
+      postRgb,
+      postAlpha,
+      layout,
+      bgRgb,
+      isWaitingTarget,
+    );
+
+    // 3. 2- or 3-rung stack (bottom-to-top: 0=inner, 1=home, 2=outer)
+    const rungU0 = u0 + bracketW * 1.1;
+    const rungU1 = u1 - bracketW * 1.1;
+
+    for (let row = 0; row < rCount; row += 1) {
+      const hCenter = rackMetrics.hForRowIndex(row);
+      const zRow = zNear + rackMetrics.zTiltForHeight(hCenter);
+
+      if (row === activeRow) {
+        // Active rung: 3x thicker, nudged forward in Z, unlit Push/Pull vibrant color
+        this._emitExtrudedPrismToBatch(
+          this.batch,
+          rungU0,
+          rungU1,
+          zRow - 0.004,
+          Math.min(1.06, zRow + 0.006),
+          hCenter - rackMetrics.activeHalfH,
+          hCenter + rackMetrics.activeHalfH,
+          dirRgb,
+          alpha,
+          layout,
+          bgRgb,
+          true,
+        );
+      } else {
+        this._emitUprightQuad(
+          rungU0,
+          rungU1,
+          zRow + 0.002,
+          hCenter - rackMetrics.inactiveHalfH,
+          hCenter + rackMetrics.inactiveHalfH,
+          postCharcoal,
+          alpha * 0.45,
+          layout,
+          bgRgb,
+          zRow + 0.002,
+        );
+      }
+    }
+
+    const topCenter = projectDeckPoint((u0 + u1) * 0.5, topTiltZ, rackMetrics.frameTopH + 2, layout);
+    hudLabels.push({
+      kind: 'concertina-hurdle',
+      note,
+      alpha,
+      isWaitingTarget,
+      center: topCenter,
+    });
+  }
+
   _emitStringsBottomGate({ config, rackMetrics, highlightedStringIds, layout, bgRgb, isDark }) {
     const legend = config.legend ?? [];
     const sCount = rackMetrics.stringCount;
