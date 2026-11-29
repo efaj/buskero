@@ -182,6 +182,39 @@ export function computeStringsRackMetrics(layout, stringCount = 4) {
 }
 
 /**
+ * Compute upright -0.25 rad tilted rack metrics (in `heightPx`) for Anglo Concertina
+ * 2-row (`20_cg`: Inner, Home) and 3-row (`30_*`: Inner, Home, Outer) bottom-to-top stacks.
+ */
+export function computeConcertinaRackMetrics(layout, rowCount = 3) {
+  const safeRows = Math.max(2, Math.min(3, Number(rowCount) || 3));
+  const safeDepthSpan = Math.max(320, Number(layout?.depthSpan) || 440);
+  const hurdleUnitPx = Math.max(145, Math.min(210, safeDepthSpan * 0.36));
+  const hurdleHeightNorm = Number((safeRows * 0.12).toFixed(4));
+  const hurdleHeightPx = hurdleHeightNorm * hurdleUnitPx;
+  const rowPitchH = hurdleHeightPx / safeRows;
+  const frameBottomH = 2.0;
+  const baseCenterH = frameBottomH + rowPitchH * 0.52;
+  const hForRowIndex = (rowIndex) => baseCenterH + rowIndex * rowPitchH;
+  const frameTopH = frameBottomH + hurdleHeightPx + 2.0;
+  const inactiveHalfH = Math.max(1.1, rowPitchH * 0.085);
+  const activeHalfH = inactiveHalfH * 3.0;
+  const zTiltForHeight = (h) => (h * 0.2553) / safeDepthSpan;
+  return {
+    rowCount: safeRows,
+    hurdleHeightNorm,
+    hurdleHeightPx,
+    rowPitchH,
+    baseCenterH,
+    hForRowIndex,
+    zTiltForHeight,
+    frameBottomH,
+    frameTopH,
+    activeHalfH,
+    inactiveHalfH,
+  };
+}
+
+/**
  * WebGL2 / WebGL1 Guitar Hero-style 3D tilted highway renderer paired with a
  * crisp transparent 2D HUD canvas for badges, Strings shapes, headers, and gauges.
  * Implements the exact BaseHighwayRenderer interface so it is 100% replaceable
@@ -202,6 +235,7 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     this.colorLoc = -1;
     this.resLoc = null;
     this.batch = new MeshBatch();
+    this.additiveBatch = new MeshBatch(4096);
     this.pianoHitQuads = [];
     this.lastLayout = null;
     this.lastLaneSpans = [];
@@ -376,16 +410,16 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     this.batch.pushQuad(bl, br, tr, tl, shadeRgb(rgb, 1, fog, bgRgb), alpha);
   }
 
-  _emitUprightQuad(u0, u1, z, hBottom, hTop, rgb, alpha, layout, bgRgb) {
+  _emitUprightQuad(u0, u1, z, hBottom, hTop, rgb, alpha, layout, bgRgb, zTop = z) {
     const bl = projectDeckPoint(u0, z, hBottom, layout);
     const br = projectDeckPoint(u1, z, hBottom, layout);
-    const tr = projectDeckPoint(u1, z, hTop, layout);
-    const tl = projectDeckPoint(u0, z, hTop, layout);
+    const tr = projectDeckPoint(u1, zTop, hTop, layout);
+    const tl = projectDeckPoint(u0, zTop, hTop, layout);
     const fog = Math.max(0.22, (bl.fog + tr.fog) * 0.5);
     this.batch.pushQuad(bl, br, tr, tl, shadeRgb(rgb, 1, fog, bgRgb), alpha);
   }
 
-  _emitExtrudedPrism(u0, u1, zNear, zFar, hBottom, hTop, rgb, alpha, layout, bgRgb) {
+  _emitExtrudedPrismToBatch(targetBatch, u0, u1, zNear, zFar, hBottom, hTop, rgb, alpha, layout, bgRgb, unlit = false) {
     const bNearL = projectDeckPoint(u0, zNear, hBottom, layout);
     const bNearR = projectDeckPoint(u1, zNear, hBottom, layout);
     const bFarR = projectDeckPoint(u1, zFar, hBottom, layout);
@@ -397,19 +431,49 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     const tFarL = projectDeckPoint(u0, zFar, hTop, layout);
 
     const fog = Math.max(0.15, (tNearL.fog + tFarR.fog) * 0.5);
+    const effectiveBg = targetBatch === this.additiveBatch ? [0, 0, 0] : bgRgb;
+    const effectiveFog = targetBatch === this.additiveBatch ? Math.max(0.45, fog) : fog;
 
     // Side faces facing inward toward the camera center
     if ((u0 + u1) * 0.5 < 0.5) {
-      this.batch.pushQuad(bNearR, bFarR, tFarR, tNearR, shadeRgb(rgb, 0.72, fog, bgRgb), alpha);
+      targetBatch.pushQuad(
+        bNearR,
+        bFarR,
+        tFarR,
+        tNearR,
+        shadeRgb(rgb, unlit ? 1.0 : 0.72, effectiveFog, effectiveBg),
+        alpha,
+      );
     } else {
-      this.batch.pushQuad(bFarL, bNearL, tNearL, tFarL, shadeRgb(rgb, 0.72, fog, bgRgb), alpha);
+      targetBatch.pushQuad(
+        bFarL,
+        bNearL,
+        tNearL,
+        tFarL,
+        shadeRgb(rgb, unlit ? 1.0 : 0.72, effectiveFog, effectiveBg),
+        alpha,
+      );
     }
 
     // Top face (brightest)
-    this.batch.pushQuad(tNearL, tNearR, tFarR, tFarL, shadeRgb(rgb, 1.12, fog, bgRgb), alpha);
+    targetBatch.pushQuad(
+      tNearL,
+      tNearR,
+      tFarR,
+      tFarL,
+      shadeRgb(rgb, unlit ? 1.0 : 1.12, effectiveFog, effectiveBg),
+      alpha,
+    );
 
     // Front bevel face (facing player)
-    this.batch.pushQuad(bNearL, bNearR, tNearR, tNearL, shadeRgb(rgb, 0.85, fog, bgRgb), alpha);
+    targetBatch.pushQuad(
+      bNearL,
+      bNearR,
+      tNearR,
+      tNearL,
+      shadeRgb(rgb, unlit ? 1.0 : 0.85, effectiveFog, effectiveBg),
+      alpha,
+    );
 
     return {
       topQuad: [tNearL, tNearR, tFarR, tFarL],
@@ -420,6 +484,10 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         scale: (tNearL.scale + tFarR.scale) * 0.5,
       },
     };
+  }
+
+  _emitExtrudedPrism(u0, u1, zNear, zFar, hBottom, hTop, rgb, alpha, layout, bgRgb) {
+    return this._emitExtrudedPrismToBatch(this.batch, u0, u1, zNear, zFar, hBottom, hTop, rgb, alpha, layout, bgRgb);
   }
 
   render({ config, notes, songTime, bpm, activeMidiKeys, detectedPitch, gameSnapshot, hitEffects }) {
