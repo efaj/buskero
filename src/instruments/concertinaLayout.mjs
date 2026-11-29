@@ -1,3 +1,5 @@
+import { midiToNoteName } from '../midi/midiParser.mjs';
+
 const CONCERTINA_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'Bb', 'B'];
 
 export function midiToConcertinaNoteName(midi) {
@@ -247,4 +249,156 @@ export const CONCERTINA_PRESETS = Object.freeze({
 
 export function getConcertinaPreset(presetId = '30_cg_wheatstone') {
   return CONCERTINA_PRESETS[presetId] ?? CONCERTINA_PRESETS['30_cg_wheatstone'];
+}
+
+function buildButtonCandidate(preset, row, col, direction, buttonMidi, roundedTarget, exact) {
+  return {
+    presetId: preset.id,
+    rowId: row.id,
+    rowIndex: row.rowIndex,
+    rowShortLabel: row.shortLabel,
+    rowName: row.rowName,
+    colIndex: col.index,
+    colId: col.id,
+    colSublabel: col.sublabel,
+    hand: col.hand,
+    fingerId: col.fingerId,
+    isReach: col.isReach,
+    direction,
+    buttonMidi,
+    noteName: midiToConcertinaNoteName(buttonMidi),
+    exact,
+    semitoneDiff: roundedTarget - buttonMidi,
+    outOfRange: roundedTarget < preset.minMidi || roundedTarget > preset.maxMidi,
+  };
+}
+
+/**
+ * Find all physical reed candidates matching a Concert MIDI note on the selected layout.
+ * Falls back cleanly to nearest octave-folded or nearest diatonic button while preserving true concert targetMidi.
+ */
+export function getCandidatesForMidi(presetId, midi) {
+  const preset = getConcertinaPreset(presetId);
+  const rounded = Math.round(midi);
+  const exactMatches = [];
+
+  for (const row of preset.rows) {
+    for (let colIdx = 0; colIdx < CONCERTINA_COLUMNS.length; colIdx += 1) {
+      const col = CONCERTINA_COLUMNS[colIdx];
+      if (row.push[colIdx] === rounded) {
+        exactMatches.push(buildButtonCandidate(preset, row, col, 'push', rounded, rounded, true));
+      }
+      if (row.pull[colIdx] === rounded) {
+        exactMatches.push(buildButtonCandidate(preset, row, col, 'pull', rounded, rounded, true));
+      }
+    }
+  }
+
+  if (exactMatches.length > 0) {
+    return exactMatches;
+  }
+
+  // Fallback 1: If out of box range, check octave-folded exact pitch class inside playable box
+  const outOfRange = rounded < preset.minMidi || rounded > preset.maxMidi;
+  if (outOfRange) {
+    let folded = rounded;
+    while (folded < preset.minMidi) folded += 12;
+    while (folded > preset.maxMidi) folded -= 12;
+
+    const foldedMatches = [];
+    for (const row of preset.rows) {
+      for (let colIdx = 0; colIdx < CONCERTINA_COLUMNS.length; colIdx += 1) {
+        const col = CONCERTINA_COLUMNS[colIdx];
+        if (row.push[colIdx] === folded) {
+          foldedMatches.push(buildButtonCandidate(preset, row, col, 'push', folded, rounded, false));
+        }
+        if (row.pull[colIdx] === folded) {
+          foldedMatches.push(buildButtonCandidate(preset, row, col, 'pull', folded, rounded, false));
+        }
+      }
+    }
+    if (foldedMatches.length > 0) {
+      return foldedMatches;
+    }
+  }
+
+  // Fallback 2: Nearest diatonic/chromatic reed on the selected concertina
+  let bestDist = Infinity;
+  let nearest = [];
+  for (const row of preset.rows) {
+    for (let colIdx = 0; colIdx < CONCERTINA_COLUMNS.length; colIdx += 1) {
+      const col = CONCERTINA_COLUMNS[colIdx];
+      for (const dir of ['push', 'pull']) {
+        const btnMidi = row[dir][colIdx];
+        const dist = Math.abs(btnMidi - rounded);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = [buildButtonCandidate(preset, row, col, dir, btnMidi, rounded, false)];
+        } else if (dist === bestDist) {
+          nearest.push(buildButtonCandidate(preset, row, col, dir, btnMidi, rounded, false));
+        }
+      }
+    }
+  }
+  return nearest;
+}
+
+/**
+ * Find the octave shift (-2..+2) that puts the maximum share of notes on exact buttons
+ * within the preset's comfortable melodic range.
+ */
+export function autoFitConcertinaOctave(notes, presetId = '30_cg_wheatstone') {
+  if (!notes || notes.length === 0) return 0;
+  const preset = getConcertinaPreset(presetId);
+  const [comfortMin, comfortMax] = preset.comfortableRange;
+  const candidateShifts = [0, 1, -1, 2, -2];
+
+  let bestShift = 0;
+  let bestScore = -Infinity;
+
+  for (const shift of candidateShifts) {
+    let score = 0;
+    for (const n of notes) {
+      const shifted = Math.round(n.midi + shift * 12);
+      const candidates = getCandidatesForMidi(preset.id, shifted);
+      const isExact = candidates.some((c) => c.exact);
+      const inComfort = shifted >= comfortMin && shifted <= comfortMax;
+      if (isExact) score += 2;
+      if (inComfort) score += 3;
+      if (shifted < preset.minMidi || shifted > preset.maxMidi) score -= 5;
+    }
+    if (score > bestScore || (score === bestScore && Math.abs(shift) < Math.abs(bestShift))) {
+      bestScore = score;
+      bestShift = shift;
+    }
+  }
+
+  return bestShift;
+}
+
+/**
+ * Calibrate tuning offset (A=440..445+ Hz heritage reeds vs modern A=440 Hz)
+ * against the preset's reference Home R6 Push reed (C5 on C/G, G4 on G/D).
+ */
+export function classifyConcertinaCalibrationNote(detectedMidiFloat, presetId = '30_cg_wheatstone') {
+  const preset = getConcertinaPreset(presetId);
+  const ref = preset.calibrationRef;
+  const nearestMidi = Math.round(detectedMidiFloat);
+  const diffSemitones = detectedMidiFloat - ref.midi;
+  const matchedReference = Math.abs(diffSemitones) <= 1.0;
+  const tuningOffsetCents = matchedReference ? Math.max(-100, Math.min(100, Math.round(diffSemitones * 100))) : 0;
+  const estimatedA4Hz = Number((440 * 2 ** (tuningOffsetCents / 1200)).toFixed(1));
+
+  return {
+    presetId: preset.id,
+    presetLabel: preset.label,
+    matchedReference,
+    buttonLabel: ref.buttonLabel,
+    expectedMidi: ref.midi,
+    expectedNoteName: ref.noteName,
+    nearestMidi,
+    nearestNoteName: midiToNoteName(nearestMidi),
+    tuningOffsetCents,
+    estimatedA4Hz,
+  };
 }
