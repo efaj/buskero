@@ -105,6 +105,75 @@ function computeFastTrimmedFloor(mag, nyqBin, noiseFloor, sortScratch) {
   }
 }
 
+function computeSpectrum(buffer, sampleRate) {
+  const tables = getFftTables();
+  const { bitRev, cosTable, sinTable, real, imag, mag, origClean, residual, noiseFloor, sortScratch } = tables;
+
+  real.fill(0);
+  imag.fill(0);
+
+  const copyLen = Math.min(buffer.length, FFT_SIZE);
+  const win = getHannWindow(copyLen);
+  for (let i = 0; i < copyLen; i += 1) {
+    real[i] = buffer[i] * win[i];
+  }
+
+  for (let i = 0; i < FFT_SIZE; i += 1) {
+    const j = bitRev[i];
+    if (j > i) {
+      const tmpR = real[i];
+      real[i] = real[j];
+      real[j] = tmpR;
+    }
+  }
+
+  for (let size = 2; size <= FFT_SIZE; size <<= 1) {
+    const half = size >> 1;
+    const step = FFT_SIZE / size;
+    for (let start = 0; start < FFT_SIZE; start += size) {
+      let tableIdx = 0;
+      for (let k = start; k < start + half; k += 1) {
+        const cos = cosTable[tableIdx];
+        const sin = sinTable[tableIdx];
+        const partner = k + half;
+        const tRe = real[partner] * cos - imag[partner] * sin;
+        const tIm = real[partner] * sin + imag[partner] * cos;
+        real[partner] = real[k] - tRe;
+        imag[partner] = imag[k] - tIm;
+        real[k] += tRe;
+        imag[k] += tIm;
+        tableIdx += step;
+      }
+    }
+  }
+
+  const df = sampleRate / FFT_SIZE;
+  const norm = 2.0 / Math.max(1, win._sum);
+  const nyqBin = Math.min(HALF_BINS - 2, Math.floor(4800 / df));
+  for (let k = 0; k <= HALF_BINS; k += 1) {
+    mag[k] = Math.hypot(real[k], imag[k]) * norm;
+  }
+
+  computeFastTrimmedFloor(mag, nyqBin, noiseFloor, sortScratch);
+
+  let globalPeak = 0;
+  const fillLimit = Math.min(HALF_BINS, nyqBin + 16);
+  for (let k = 0; k <= fillLimit; k += 1) {
+    const c = Math.max(0, mag[k] - noiseFloor[k] * 2.2);
+    origClean[k] = c;
+    residual[k] = c;
+    if (k >= 16 && k <= nyqBin && c > globalPeak) {
+      globalPeak = c;
+    }
+  }
+  if (fillLimit < HALF_BINS) {
+    origClean.fill(0, fillLimit + 1);
+    residual.fill(0, fillLimit + 1);
+  }
+
+  return { origClean, residual, noiseFloor, nyqBin, globalPeak, df };
+}
+
 function peakAround(arr, fTarget, df, halfCents = 48) {
   const kLo = Math.max(2, Math.floor((fTarget * 2 ** (-halfCents / 1200)) / df));
   const kHi = Math.min(HALF_BINS - 2, Math.ceil((fTarget * 2 ** (halfCents / 1200)) / df));
