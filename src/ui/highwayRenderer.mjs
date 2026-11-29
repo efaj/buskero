@@ -268,6 +268,10 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
       } else if (config.id === 'saxophone') {
         this._drawSaxNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget, isDark);
       } else if (isConcertina) {
+        if (note.mergedIntoColumnCard) {
+          ctx.restore();
+          continue;
+        }
         const siblings =
           !note.unscored && note.chordGroupId ? (concertinaGroupSiblings.get(note.chordGroupId) ?? []) : [];
         this._drawConcertinaNote(ctx, note, siblings, config, laneGeoms, yTop, yBottom, isWaitingTarget, isDark);
@@ -581,8 +585,8 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(note.noteName, bx + bw / 2, yBottom - 11);
-      if (bh >= 36 && note.fingerHint) {
-        ctx.fillText(`F${note.fingerHint}`, bx + bw / 2, yBottom - 24);
+      if (bh >= 36 && (note.secondaryBadge || note.fingerHint)) {
+        ctx.fillText(note.secondaryBadge || `F${note.fingerHint}`, bx + bw / 2, yBottom - 24);
       }
     }
   }
@@ -798,7 +802,11 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     const g = laneGeoms[note.primaryLane];
     if (!g) return;
     const rowCount = config.rowCount ?? config.rows?.length ?? 3;
-    const activeRow = Math.max(0, Math.min(rowCount - 1, Number(note.rowIndex ?? 1)));
+    const activeRows =
+      Array.isArray(note.activeRowIndices) && note.activeRowIndices.length > 0
+        ? note.activeRowIndices.map((r) => Math.max(0, Math.min(rowCount - 1, Number(r))))
+        : [Math.max(0, Math.min(rowCount - 1, Number(note.rowIndex ?? 1)))];
+    const activeRowSet = new Set(activeRows);
     const boxW = Math.min(g.w - 4, 48);
     const boxX = g.x + (g.w - boxW) / 2;
     const boxH = rowCount === 2 ? 26 : 34;
@@ -856,7 +864,7 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     const rowPitch = (boxH - 6) / rowCount;
     for (let r = 0; r < rowCount; r += 1) {
       const cy = boxY + boxH - 3 - (r + 0.5) * rowPitch;
-      if (r === activeRow) {
+      if (activeRowSet.has(r)) {
         roundRectPath(ctx, boxX + 3, cy - 3.6, boxW - 6, 7.2, 3);
         ctx.fillStyle = note.color;
         ctx.fill();
@@ -911,13 +919,23 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     const highlightedRows = new Map();
     for (const wn of gameSnapshot?.waitNotes ?? []) {
       const hand = laneGeoms[wn.primaryLane]?.hand;
-      if (hand && wn.rowIndex != null) highlightedRows.set(`${hand}:${wn.rowIndex}`, wn.color);
+      if (!hand) continue;
+      for (const rIdx of wn.activeRowIndices ?? [wn.rowIndex]) {
+        if (rIdx != null) highlightedRows.set(`${hand}:${rIdx}`, wn.color);
+      }
     }
     if (detectedPitch && detectedPitch.confidence >= 0.6) {
+      const detectedMidis = new Set([detectedPitch.nearestMidi]);
+      for (const p of detectedPitch.detectedPitches ?? []) {
+        detectedMidis.add(p.nearestMidi ?? p.midi);
+      }
       for (const n of notes) {
-        if (Math.abs(n.startTime - songTime) <= 0.45 && n.targetMidi === detectedPitch.nearestMidi) {
+        if (Math.abs(n.startTime - songTime) <= 0.45 && detectedMidis.has(n.targetMidi)) {
           const hand = laneGeoms[n.primaryLane]?.hand;
-          if (hand && n.rowIndex != null) highlightedRows.set(`${hand}:${n.rowIndex}`, n.color);
+          if (!hand) continue;
+          for (const rIdx of n.activeRowIndices ?? [n.rowIndex]) {
+            if (rIdx != null) highlightedRows.set(`${hand}:${rIdx}`, n.color);
+          }
         }
       }
     }

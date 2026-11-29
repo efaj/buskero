@@ -315,8 +315,16 @@ export function drawConcertinaHeaderHud(
 
   let pitchLabel = 'Mic: Play Concertina (Real Acoustic Pitch)';
   if (detectedPitch) {
-    const sign = detectedPitch.centsOff > 0 ? '+' : '';
-    pitchLabel = `Detected: ${detectedPitch.noteName} (${sign}${detectedPitch.centsOff}¢ · ${Math.round(detectedPitch.frequencyHz)} Hz)`;
+    if (Array.isArray(detectedPitch.detectedPitches) && detectedPitch.detectedPitches.length > 1) {
+      const names = detectedPitch.detectedPitches
+        .slice(0, 4)
+        .map((p) => p.noteName)
+        .join(' + ');
+      pitchLabel = `Detected: ${names}`;
+    } else {
+      const sign = detectedPitch.centsOff > 0 ? '+' : '';
+      pitchLabel = `Detected: ${detectedPitch.noteName} (${sign}${detectedPitch.centsOff}¢ · ${Math.round(detectedPitch.frequencyHz)} Hz)`;
+    }
   }
 
   ctx.fillStyle = detectedPitch ? (isDark ? '#f8fafc' : '#0f172a') : palette.muted;
