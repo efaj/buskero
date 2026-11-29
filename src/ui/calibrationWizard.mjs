@@ -316,6 +316,195 @@ function jumpCalibrationToStep(ctx, idx) {
   }
 }
 
+async function handleCalibrationRawAudioChunk(ctx, chunk, sampleRate) {
+  const { calibrationScratch, els, state } = ctx;
+  const session = state.calibrationSession;
+  if (!session || session.instrumentId === 'piano' || session.paused) return;
+  if (session.capturePhase === 'processing' || session.capturePhase === 'complete') return;
+
+  const step = session.steps[session.activeIndex];
+  if (!step || (step.kind !== 'ambient' && step.kind !== 'note')) return;
+
+  let sq = 0;
+  let maxAbs = 0;
+  for (let i = 0; i < chunk.length; i += 1) {
+    const v = chunk[i];
+    const a = Math.abs(v);
+    if (a > maxAbs) maxAbs = a;
+    sq += v * v;
+  }
+  const chunkRms = Math.sqrt(sq / Math.max(1, chunk.length));
+  const chunkMs = (chunk.length / Math.max(8000, sampleRate)) * 1000;
+
+  if (session.capturePhase === 'awaiting_release') {
+    const activeGate = Math.max(0.01, (session.ambientResult?.recommendedRmsThreshold ?? state.rmsThreshold) * 0.85);
+    const pitchMoved =
+      state.latestPitch &&
+      session.lastCapturedMidi !== null &&
+      Math.abs(state.latestPitch.rawMidiFloat - session.lastCapturedMidi) > 2.5;
+    if (chunkRms < activeGate * 0.85 || pitchMoved) {
+      session.quietReleaseMs += chunkMs;
+    } else {
+      session.quietReleaseMs = 0;
+    }
+    const elapsed = performance.now() - session.releaseStartedAt;
+    if (session.quietReleaseMs >= 160 || elapsed >= 750) {
+      if (session.failedRetry) {
+        session.failedRetry = false;
+        session.capturePhase = 'holding';
+        session.pcmChunks = [];
+        session.pcmSampleCount = 0;
+        els.calibrationHoldProgress.value = 0;
+        els.calibrationHoldPct.textContent = '0%';
+        renderCalibrationActiveStep(ctx, session);
+      } else {
+        advanceCalibrationToNextStep(ctx, session);
+      }
+    }
+    return;
+  }
+
+  const targetSamples = Math.round((step.holdDurationSec ?? 0.8) * sampleRate);
+
+  if (step.kind === 'ambient') {
+    if (chunkRms > 0.08) {
+      els.calibrationStepFeedback.textContent = 'Too loud for room noise check — stay silent for ~0.8s.';
+      session.pcmChunks = [];
+      session.pcmSampleCount = 0;
+      els.calibrationHoldProgress.value = 0;
+      els.calibrationHoldPct.textContent = '0%';
+      return;
+    }
+    session.pcmChunks.push(new Float32Array(chunk));
+    session.pcmSampleCount += chunk.length;
+    const pct = Math.min(100, Math.round((session.pcmSampleCount / targetSamples) * 100));
+    els.calibrationHoldProgress.value = pct;
+    els.calibrationHoldPct.textContent = `${pct}%`;
+
+    if (session.pcmSampleCount >= targetSamples) {
+      session.capturePhase = 'processing';
+      const combined = new Float32Array(session.pcmSampleCount);
+      let off = 0;
+      for (const c of session.pcmChunks) {
+        combined.set(c, off);
+        off += c.length;
+      }
+      session.pcmChunks = [];
+      session.pcmSampleCount = 0;
+
+      const ambientRes = analyzeAmbientBuffer(combined);
+      session.ambientResult = ambientRes;
+      await calibrationScratch.putRecording({
+        stepId: step.stepId,
+        presetKey: session.presetKey,
+        expectedMidi: null,
+        sampleRate,
+        samples: combined,
+      });
+      els.calibrationProcessBtn.disabled = false;
+      els.calibrationStepFeedback.textContent = `✓ Room noise floor: ${ambientRes.ambientRms.toFixed(4)} RMS (gate -> ${ambientRes.recommendedRmsThreshold.toFixed(3)}).`;
+      advanceCalibrationToNextStep(ctx, session);
+    }
+    return;
+  }
+
+  const activeGate = Math.max(0.01, (session.ambientResult?.recommendedRmsThreshold ?? state.rmsThreshold) * 0.85);
+  if (chunkRms < activeGate) {
+    return;
+  }
+
+  if (maxAbs >= 0.99) {
+    els.calibrationClippingBanner.hidden = false;
+  }
+
+  session.pcmChunks.push(new Float32Array(chunk));
+  session.pcmSampleCount += chunk.length;
+  const pct = Math.min(100, Math.round((session.pcmSampleCount / targetSamples) * 100));
+  els.calibrationHoldProgress.value = pct;
+  els.calibrationHoldPct.textContent = `${pct}%`;
+
+  if (session.pcmSampleCount < targetSamples) return;
+
+  session.capturePhase = 'processing';
+  const combined = new Float32Array(session.pcmSampleCount);
+  let off = 0;
+  for (const c of session.pcmChunks) {
+    combined.set(c, off);
+    off += c.length;
+  }
+  session.pcmChunks = [];
+  session.pcmSampleCount = 0;
+
+  let activeStep = step;
+  const result = analyzeRecordedNoteBuffer(combined, sampleRate, activeStep.expectedMidi, {
+    maxAbsCents: 90,
+    rmsFloor: Math.max(0.006, (session.ambientResult?.ambientRms ?? 0.004) * 1.4),
+  });
+
+  if (result.clipped) {
+    els.calibrationClippingBanner.hidden = false;
+  }
+
+  if (!result.accepted) {
+    if (result.reason === 'wrong_note') {
+      const sign = result.centsOff >= 0 ? '+' : '';
+      const dirHint = session.instrumentId === 'concertina' ? ' — check button & Push vs Pull' : '';
+      els.calibrationStepFeedback.textContent = `Heard ${result.heardNoteName} (${sign}${result.centsOff}¢ from ${activeStep.expectedNoteName})${dirHint}. Try again.`;
+    } else {
+      els.calibrationStepFeedback.textContent = `Too quiet or unsteady — hold ${activeStep.label} steadily for ~0.8s.`;
+    }
+    session.failedRetry = true;
+    session.lastCapturedMidi = null;
+    session.quietReleaseMs = 0;
+    session.releaseStartedAt = performance.now();
+    session.capturePhase = 'awaiting_release';
+    renderCalibrationActiveStep(ctx, session);
+    return;
+  }
+
+  if (session.instrumentId === 'saxophone' && activeStep.saxSuffix === 'b4') {
+    const saxClass = classifySaxCalibrationNote(result.measuredMidiFloat, {
+      preferredTransposition: session.detectedSaxTransposition ?? state.saxTransposition,
+    });
+    if (saxClass.saxTransposition) {
+      session.detectedSaxTransposition = saxClass.saxTransposition;
+      session.steps = retargetSaxStepsForTransposition(session.steps, saxClass.saxTransposition);
+      activeStep = session.steps[session.activeIndex];
+      result.expectedMidi = activeStep.expectedMidi;
+      result.centsOff = Math.round((result.measuredMidiFloat - activeStep.expectedMidi) * 100);
+      result.detunedWarning = Math.abs(result.centsOff) > 35;
+    }
+  }
+
+  await calibrationScratch.putRecording({
+    stepId: activeStep.stepId,
+    presetKey: session.presetKey,
+    expectedMidi: result.expectedMidi,
+    sampleRate,
+    samples: combined,
+  });
+
+  session.noteResults.set(activeStep.stepId, {
+    ...result,
+    stepId: activeStep.stepId,
+    reedKey: activeStep.reedKey,
+    stringId: activeStep.stringId,
+    label: activeStep.label,
+  });
+
+  const sign = result.centsOff >= 0 ? '+' : '';
+  const detunedSuffix = result.detunedWarning ? ' (detuned — will compensate individually)' : '';
+  els.calibrationStepFeedback.textContent = `✓ Captured ${activeStep.label}: ${sign}${result.centsOff}¢${detunedSuffix}`;
+  els.calibrationProcessBtn.disabled = false;
+
+  session.failedRetry = false;
+  session.lastCapturedMidi = result.measuredMidiFloat;
+  session.quietReleaseMs = 0;
+  session.releaseStartedAt = performance.now();
+  session.capturePhase = 'awaiting_release';
+  renderCalibrationActiveStep(ctx, session);
+}
+
 function teardownGuidedCalibrationSession(ctx) {
   const { calibrationScratch, mic, midiInput, state } = ctx;
   const session = state.calibrationSession;
