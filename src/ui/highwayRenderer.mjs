@@ -153,6 +153,14 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
       ctx.stroke();
     }
 
+    // Shared neutral slate outer side rails (#252c3d with #3e4a63 edge trim)
+    ctx.fillStyle = isDark ? '#252c3d' : '#cbd5e1';
+    ctx.fillRect(plotX - 7, headerH, 7, trackH);
+    ctx.fillRect(plotX + plotW, headerH, 7, trackH);
+    ctx.fillStyle = isDark ? '#3e4a63' : '#94a3b8';
+    ctx.fillRect(plotX - 2, headerH, 2, trackH);
+    ctx.fillRect(plotX + plotW, headerH, 2, trackH);
+
     // Piano black-key lane guide stripes
     if (config.id === 'piano') {
       for (const g of laneGeoms) {
@@ -162,12 +170,12 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
       }
     }
 
-    // Saxophone LH / RH divider
+    // Saxophone neutral slate LH / RH divider
     if (config.id === 'saxophone' && laneGeoms.length >= 7) {
       const splitX = (laneGeoms[5].x + laneGeoms[5].w + laneGeoms[6].x) / 2;
-      ctx.fillStyle = isDark ? 'rgba(56, 189, 248, 0.08)' : 'rgba(2, 132, 199, 0.08)';
+      ctx.fillStyle = isDark ? 'rgba(37, 44, 61, 0.55)' : 'rgba(148, 163, 184, 0.18)';
       ctx.fillRect(splitX - 6, headerH, 12, trackH);
-      ctx.strokeStyle = palette.hitLine;
+      ctx.strokeStyle = isDark ? '#3e4a63' : palette.hitLine;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(splitX, headerH);
@@ -626,6 +634,167 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     }
 
     this.pianoHitZones = zones;
+  }
+
+  _drawConcertinaZonesAndAir(
+    ctx,
+    config,
+    laneGeoms,
+    { plotX, plotW, headerH, hitY, trackH, songTime, pxPerSec, isDark },
+  ) {
+    const lhRight = laneGeoms[4].x + laneGeoms[4].w;
+    const rhLeft = laneGeoms[5].x;
+    const gapW = rhLeft - lhRight;
+    const gapMidX = (lhRight + rhLeft) / 2;
+
+    // Dark recessed Center Bellows Channel + neutral slate trims
+    ctx.fillStyle = isDark ? '#060a14' : '#cbd5e1';
+    ctx.fillRect(lhRight, headerH, gapW, trackH);
+    ctx.fillStyle = isDark ? '#3e4a63' : '#94a3b8';
+    ctx.fillRect(lhRight, headerH, 2, trackH);
+    ctx.fillRect(rhLeft - 2, headerH, 2, trackH);
+
+    // Floor Bellows Push/Pull zones & center chevrons
+    for (const zone of config.bellowsZones ?? []) {
+      const yBot = Math.min(hitY, hitY - (zone.startTime - songTime) * pxPerSec);
+      const yTop = Math.max(headerH, hitY - (zone.endTime - songTime) * pxPerSec);
+      if (yTop >= hitY || yBot <= headerH || yBot <= yTop) continue;
+      const color = zone.direction === 'pull' ? '#00b4ff' : '#ff6b2b';
+
+      ctx.save();
+      ctx.globalAlpha = 0.08;
+      ctx.fillStyle = color;
+      ctx.fillRect(plotX, yTop, plotW, yBot - yTop);
+      ctx.globalAlpha = 0.22;
+      ctx.fillRect(lhRight + 2, yTop, Math.max(4, gapW - 4), yBot - yTop);
+
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = color;
+      ctx.font = '900 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const chev = zone.direction === 'pull' ? '<>' : '><';
+      for (let y = yBot - 18; y >= yTop + 14; y -= 58) {
+        ctx.fillText(chev, gapMidX, y);
+      }
+      ctx.restore();
+    }
+
+    // [AIR] thumb-valve cues
+    for (const cue of config.airCues ?? []) {
+      const y = hitY - (cue.timeSec - songTime) * pxPerSec;
+      if (y < headerH || y > hitY) continue;
+      ctx.save();
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2;
+      ctx.setLineDash?.([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(plotX, y);
+      ctx.lineTo(plotX + plotW, y);
+      ctx.stroke();
+      ctx.setLineDash?.([]);
+      roundRectPath(ctx, gapMidX - 28, y - 9, 56, 18, 9);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fill();
+      ctx.fillStyle = '#090d16';
+      ctx.font = '900 9.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('[AIR]', gapMidX, y + 0.5);
+      ctx.restore();
+    }
+  }
+
+  _drawConcertinaNote(ctx, note, siblings, config, laneGeoms, yTop, yBottom, isWaitingTarget, isDark) {
+    const g = laneGeoms[note.primaryLane];
+    if (!g) return;
+    const rowCount = config.rowCount ?? config.rows?.length ?? 3;
+    const activeRow = Math.max(0, Math.min(rowCount - 1, Number(note.rowIndex ?? 1)));
+    const boxW = Math.min(g.w - 4, 48);
+    const boxX = g.x + (g.w - boxW) / 2;
+    const boxH = rowCount === 2 ? 26 : 34;
+    const boxY = yBottom - boxH;
+    const cx = g.x + g.w / 2;
+
+    // 1. Vibrant Sustain Tail framed by thin neutral rails
+    if (yBottom - yTop > boxH + 6) {
+      const tailW = Math.min(12, boxW * 0.34);
+      const tailH = yBottom - yTop - boxH * 0.45;
+      ctx.save();
+      ctx.fillStyle = isDark ? '#3e4a63' : '#64748b';
+      ctx.globalAlpha *= 0.6;
+      roundRectPath(ctx, cx - tailW / 2 - 2, yTop, tailW + 4, tailH, 5);
+      ctx.fill();
+      ctx.fillStyle = note.color;
+      ctx.globalAlpha = note.unscored ? 0.55 : 0.85;
+      roundRectPath(ctx, cx - tailW / 2, yTop, tailW, tailH, 4);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 2. Horizontal tie-bar across visual chord siblings
+    if (siblings && siblings.length > 1) {
+      let minX = cx;
+      let maxX = cx;
+      for (const sib of siblings) {
+        const sg = laneGeoms[sib.primaryLane];
+        if (!sg) continue;
+        const scx = sg.x + sg.w / 2;
+        if (scx < minX) minX = scx;
+        if (scx > maxX) maxX = scx;
+      }
+      if (maxX > minX) {
+        const tieY = boxY + boxH * 0.5;
+        ctx.save();
+        ctx.strokeStyle = note.color;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(minX, tieY);
+        ctx.lineTo(maxX, tieY);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 3. 2- or 3-rung bracket card (inner=0 bottom .. outer=rowCount-1 top)
+    roundRectPath(ctx, boxX, boxY, boxW, boxH, 6);
+    ctx.fillStyle = isDark ? '#090d16' : '#f8fafc';
+    ctx.fill();
+    ctx.strokeStyle = isWaitingTarget ? note.color : isDark ? 'rgba(43, 48, 60, 0.7)' : '#64748b';
+    ctx.lineWidth = isWaitingTarget ? 2.2 : 1.4;
+    ctx.stroke();
+
+    const rowPitch = (boxH - 6) / rowCount;
+    for (let r = 0; r < rowCount; r += 1) {
+      const cy = boxY + boxH - 3 - (r + 0.5) * rowPitch;
+      if (r === activeRow) {
+        roundRectPath(ctx, boxX + 3, cy - 3.6, boxW - 6, 7.2, 3);
+        ctx.fillStyle = note.color;
+        ctx.fill();
+      } else {
+        ctx.save();
+        ctx.globalAlpha *= 0.45;
+        ctx.fillStyle = '#2b303c';
+        ctx.fillRect(boxX + 4, cy - 1.2, boxW - 8, 2.4);
+        ctx.restore();
+      }
+    }
+
+    // 4. Overhead directional badge (» R6 / « L4)
+    ctx.font = '800 10px system-ui, sans-serif';
+    const tw = ctx.measureText(note.badgeText).width;
+    const pillW = tw + 12;
+    const pillY = boxY - 11;
+    roundRectPath(ctx, cx - pillW / 2, pillY - 7.5, pillW, 15, 7.5);
+    ctx.fillStyle = isDark ? 'rgba(9, 13, 22, 0.92)' : 'rgba(255, 255, 255, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = note.color;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(note.badgeText, cx, pillY + 0.5);
   }
 }
 
