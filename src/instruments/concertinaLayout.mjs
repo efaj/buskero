@@ -251,7 +251,38 @@ export function getConcertinaPreset(presetId = '30_cg_wheatstone') {
   return CONCERTINA_PRESETS[presetId] ?? CONCERTINA_PRESETS['30_cg_wheatstone'];
 }
 
-function buildButtonCandidate(preset, row, col, direction, buttonMidi, roundedTarget, exact) {
+export function normalizeHandConstraint(handRole = 'any') {
+  if (handRole === 'lh' || handRole === 'lower') return 'lh';
+  if (handRole === 'rh' || handRole === 'upper') return 'rh';
+  return 'any';
+}
+
+function getColumnSpanForHand(hand) {
+  const norm = normalizeHandConstraint(hand);
+  if (norm === 'lh') return { startCol: 0, endCol: 5 };
+  if (norm === 'rh') return { startCol: 5, endCol: CONCERTINA_COLUMNS.length };
+  return { startCol: 0, endCol: CONCERTINA_COLUMNS.length };
+}
+
+function getHandMidiBounds(preset, hand) {
+  const norm = normalizeHandConstraint(hand);
+  if (norm === 'any') return [preset.minMidi, preset.maxMidi];
+  const { startCol, endCol } = getColumnSpanForHand(norm);
+  let lo = 127;
+  let hi = 0;
+  for (const row of preset.rows) {
+    for (let colIdx = startCol; colIdx < endCol; colIdx += 1) {
+      if (row.push[colIdx] < lo) lo = row.push[colIdx];
+      if (row.push[colIdx] > hi) hi = row.push[colIdx];
+      if (row.pull[colIdx] < lo) lo = row.pull[colIdx];
+      if (row.pull[colIdx] > hi) hi = row.pull[colIdx];
+    }
+  }
+  return [lo, hi];
+}
+
+function buildButtonCandidate(preset, row, col, direction, buttonMidi, roundedTarget, exact, handBounds = null) {
+  const [minBound, maxBound] = handBounds ?? [preset.minMidi, preset.maxMidi];
   return {
     presetId: preset.id,
     rowId: row.id,
@@ -269,27 +300,32 @@ function buildButtonCandidate(preset, row, col, direction, buttonMidi, roundedTa
     noteName: midiToConcertinaNoteName(buttonMidi),
     exact,
     semitoneDiff: roundedTarget - buttonMidi,
-    outOfRange: roundedTarget < preset.minMidi || roundedTarget > preset.maxMidi,
+    outOfRange: roundedTarget < minBound || roundedTarget > maxBound,
   };
 }
 
 /**
  * Find all physical reed candidates matching a Concert MIDI note on the selected layout.
- * Falls back cleanly to nearest octave-folded or nearest diatonic button while preserving true concert targetMidi.
+ * Honors optional hand constraint (`'any' | 'lh' | 'rh' | 'lower' | 'upper'`) across
+ * exact matches, octave-folded fallback, and nearest diatonic button fallback.
  */
-export function getCandidatesForMidi(presetId, midi) {
+export function getCandidatesForMidi(presetId, midi, options = {}) {
   const preset = getConcertinaPreset(presetId);
   const rounded = Math.round(midi);
+  const hand = normalizeHandConstraint(options.hand);
+  const { startCol, endCol } = getColumnSpanForHand(hand);
+  const handBounds = getHandMidiBounds(preset, hand);
+  const [boundMin, boundMax] = handBounds;
   const exactMatches = [];
 
   for (const row of preset.rows) {
-    for (let colIdx = 0; colIdx < CONCERTINA_COLUMNS.length; colIdx += 1) {
+    for (let colIdx = startCol; colIdx < endCol; colIdx += 1) {
       const col = CONCERTINA_COLUMNS[colIdx];
       if (row.push[colIdx] === rounded) {
-        exactMatches.push(buildButtonCandidate(preset, row, col, 'push', rounded, rounded, true));
+        exactMatches.push(buildButtonCandidate(preset, row, col, 'push', rounded, rounded, true, handBounds));
       }
       if (row.pull[colIdx] === rounded) {
-        exactMatches.push(buildButtonCandidate(preset, row, col, 'pull', rounded, rounded, true));
+        exactMatches.push(buildButtonCandidate(preset, row, col, 'pull', rounded, rounded, true, handBounds));
       }
     }
   }
@@ -298,22 +334,22 @@ export function getCandidatesForMidi(presetId, midi) {
     return exactMatches;
   }
 
-  // Fallback 1: If out of box range, check octave-folded exact pitch class inside playable box
-  const outOfRange = rounded < preset.minMidi || rounded > preset.maxMidi;
+  // Fallback 1: If out of hand/box range, check octave-folded exact pitch class inside playable range
+  const outOfRange = rounded < boundMin || rounded > boundMax;
   if (outOfRange) {
     let folded = rounded;
-    while (folded < preset.minMidi) folded += 12;
-    while (folded > preset.maxMidi) folded -= 12;
+    while (folded < boundMin) folded += 12;
+    while (folded > boundMax) folded -= 12;
 
     const foldedMatches = [];
     for (const row of preset.rows) {
-      for (let colIdx = 0; colIdx < CONCERTINA_COLUMNS.length; colIdx += 1) {
+      for (let colIdx = startCol; colIdx < endCol; colIdx += 1) {
         const col = CONCERTINA_COLUMNS[colIdx];
         if (row.push[colIdx] === folded) {
-          foldedMatches.push(buildButtonCandidate(preset, row, col, 'push', folded, rounded, false));
+          foldedMatches.push(buildButtonCandidate(preset, row, col, 'push', folded, rounded, false, handBounds));
         }
         if (row.pull[colIdx] === folded) {
-          foldedMatches.push(buildButtonCandidate(preset, row, col, 'pull', folded, rounded, false));
+          foldedMatches.push(buildButtonCandidate(preset, row, col, 'pull', folded, rounded, false, handBounds));
         }
       }
     }
@@ -322,20 +358,20 @@ export function getCandidatesForMidi(presetId, midi) {
     }
   }
 
-  // Fallback 2: Nearest diatonic/chromatic reed on the selected concertina
+  // Fallback 2: Nearest diatonic/chromatic reed within the allowed hand columns
   let bestDist = Infinity;
   let nearest = [];
   for (const row of preset.rows) {
-    for (let colIdx = 0; colIdx < CONCERTINA_COLUMNS.length; colIdx += 1) {
+    for (let colIdx = startCol; colIdx < endCol; colIdx += 1) {
       const col = CONCERTINA_COLUMNS[colIdx];
       for (const dir of ['push', 'pull']) {
         const btnMidi = row[dir][colIdx];
         const dist = Math.abs(btnMidi - rounded);
         if (dist < bestDist) {
           bestDist = dist;
-          nearest = [buildButtonCandidate(preset, row, col, dir, btnMidi, rounded, false)];
+          nearest = [buildButtonCandidate(preset, row, col, dir, btnMidi, rounded, false, handBounds)];
         } else if (dist === bestDist) {
-          nearest.push(buildButtonCandidate(preset, row, col, dir, btnMidi, rounded, false));
+          nearest.push(buildButtonCandidate(preset, row, col, dir, btnMidi, rounded, false, handBounds));
         }
       }
     }
@@ -345,12 +381,17 @@ export function getCandidatesForMidi(presetId, midi) {
 
 /**
  * Find the octave shift (-2..+2) that puts the maximum share of notes on exact buttons
- * within the preset's comfortable melodic range.
+ * within the preset's comfortable melodic range (and respects optional `note.handRole`).
  */
 export function autoFitConcertinaOctave(notes, presetId = '30_cg_wheatstone') {
   if (!notes || notes.length === 0) return 0;
   const preset = getConcertinaPreset(presetId);
   const [comfortMin, comfortMax] = preset.comfortableRange;
+  const boundsByHand = {
+    any: [comfortMin, comfortMax],
+    lh: getHandMidiBounds(preset, 'lh'),
+    rh: getHandMidiBounds(preset, 'rh'),
+  };
   const candidateShifts = [0, 1, -1, 2, -2];
 
   let bestShift = 0;
@@ -359,13 +400,17 @@ export function autoFitConcertinaOctave(notes, presetId = '30_cg_wheatstone') {
   for (const shift of candidateShifts) {
     let score = 0;
     for (const n of notes) {
+      const hand = normalizeHandConstraint(n.handRole);
+      const [hMin, hMax] = boundsByHand[hand];
       const shifted = Math.round(n.midi + shift * 12);
-      const candidates = getCandidatesForMidi(preset.id, shifted);
+      const candidates = getCandidatesForMidi(preset.id, shifted, { hand });
       const isExact = candidates.some((c) => c.exact);
-      const inComfort = shifted >= comfortMin && shifted <= comfortMax;
-      if (isExact) score += 2;
-      if (inComfort) score += 3;
-      if (shifted < preset.minMidi || shifted > preset.maxMidi) score -= 5;
+      const inRange = shifted >= hMin && shifted <= hMax;
+      if (isExact) score += hand === 'any' ? 2 : 4;
+      if (inRange) score += hand === 'any' ? 3 : 2;
+      if (shifted < (hand === 'any' ? preset.minMidi : hMin) || shifted > (hand === 'any' ? preset.maxMidi : hMax)) {
+        score -= 6;
+      }
     }
     if (score > bestScore || (score === bestScore && Math.abs(shift) < Math.abs(bestShift))) {
       bestScore = score;
