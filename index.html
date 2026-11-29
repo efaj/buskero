@@ -161,10 +161,23 @@
           </div>
 
           <details class="sub-disclosure" id="tracks-details">
-            <summary>Tracks &amp; Key Transpose</summary>
+            <summary id="tracks-summary">Tracks &amp; Key Transpose</summary>
             <div class="disclosure-body">
-              <label class="field-label" for="lead-track-select">Lead Track (Highway)</label>
-              <select id="lead-track-select" class="text-control"></select>
+              <fieldset id="track-routing-fieldset" class="routing-fieldset" hidden>
+                <legend class="field-label" id="track-routing-legend">Highway Track Routing</legend>
+                <div class="segmented" id="track-routing-mode-group">
+                  <label class="mode-pill">
+                    <input type="radio" name="track-routing-mode" value="single" checked>
+                    <span id="routing-single-label">Single Track</span>
+                  </label>
+                  <label class="mode-pill">
+                    <input type="radio" name="track-routing-mode" value="split_tracks">
+                    <span id="routing-split-label">Two Tracks (Lower / Upper)</span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div id="track-routing-list" class="track-routing-list" role="group" aria-label="MIDI track routing"></div>
 
               <div class="lobby-options-grid">
                 <div class="slider-row">
@@ -197,8 +210,6 @@
                   </select>
                 </div>
               </div>
-
-              <ul id="track-list-preview" class="track-list"></ul>
             </div>
           </details>
 
