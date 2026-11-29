@@ -421,6 +421,170 @@ export function autoFitConcertinaOctave(notes, presetId = '30_cg_wheatstone') {
   return bestShift;
 }
 
+function getQuantile(sortedNums, frac) {
+  if (sortedNums.length === 0) return 60;
+  const idx = Math.max(0, Math.min(sortedNums.length - 1, Math.floor((sortedNums.length - 1) * frac)));
+  return sortedNums[idx];
+}
+
+function computeSplitBellowsCompatibility(upperNotes, lowerNotes, shiftSemitones, presetId) {
+  const combined = [];
+  for (const n of upperNotes) {
+    combined.push({ startTime: n.startTime, midi: Math.round(n.midi + shiftSemitones), hand: 'rh' });
+  }
+  for (const n of lowerNotes) {
+    combined.push({ startTime: n.startTime, midi: Math.round(n.midi + shiftSemitones), hand: 'lh' });
+  }
+  if (combined.length === 0) return 0;
+  combined.sort((a, b) => a.startTime - b.startTime);
+
+  const clusters = [];
+  for (const item of combined) {
+    const prev = clusters[clusters.length - 1];
+    if (prev && item.startTime - prev[0].startTime <= 0.035) {
+      prev.push(item);
+    } else {
+      clusters.push([item]);
+    }
+  }
+
+  let compatible = 0;
+  const limit = Math.min(clusters.length, 450);
+  for (let i = 0; i < limit; i += 1) {
+    const cl = clusters[i];
+    let canPush = true;
+    let canPull = true;
+    for (const item of cl) {
+      const cands = getCandidatesForMidi(presetId, item.midi, { hand: item.hand });
+      if (!cands.some((c) => c.exact && c.direction === 'push')) canPush = false;
+      if (!cands.some((c) => c.exact && c.direction === 'pull')) canPull = false;
+    }
+    if (canPush || canPull) compatible += 1;
+  }
+  return compatible / Math.max(1, limit);
+}
+
+/**
+ * Automatically detect whether a multi-track MIDI cleanly partitions into complementary
+ * upper (`RH` / `Upper`) and lower (`LH` / `Lower`) pitch registers for Concertina or Piano.
+ */
+export function recommendSplitTracks(parsedMidi, instrumentId = 'concertina', options = {}) {
+  const empty = {
+    canAutoSplit: false,
+    lowerTrackIndex: null,
+    upperTrackIndex: null,
+    suggestedOctaveShift: 0,
+  };
+  const tracks = parsedMidi?.tracks ?? [];
+  if (tracks.length < 2 || (instrumentId !== 'concertina' && instrumentId !== 'piano')) {
+    return empty;
+  }
+
+  const candidateTracks = tracks
+    .map((track, index) => {
+      const lowerName = String(track.name || '').toLowerCase();
+      if (track.isPercussion || track.noteCount < 4 || lowerName.includes('drum') || lowerName.includes('drone')) {
+        return null;
+      }
+      const midis = track.notes.map((n) => n.midi).sort((a, b) => a - b);
+      const avgMidi = midis.reduce((s, m) => s + m, 0) / midis.length;
+      return {
+        index,
+        track,
+        lowerName,
+        avgMidi,
+        p25: getQuantile(midis, 0.25),
+        p75: getQuantile(midis, 0.75),
+      };
+    })
+    .filter(Boolean);
+
+  if (candidateTracks.length < 2) {
+    return empty;
+  }
+
+  const presetId = options.concertinaPreset ?? '30_cg_wheatstone';
+  let best = null;
+
+  for (const upper of candidateTracks) {
+    for (const lower of candidateTracks) {
+      if (upper.index === lower.index) continue;
+      const avgGap = upper.avgMidi - lower.avgMidi;
+      if (avgGap < 6.5 || upper.track.maxMidi <= lower.track.maxMidi) continue;
+      if (upper.p25 < lower.p75 - 3) continue;
+
+      let score =
+        Math.min(upper.track.noteCount, 400) * 0.12 +
+        Math.min(lower.track.noteCount, 400) * 0.1 +
+        Math.min(avgGap, 24) * 2.0 +
+        (upper.track.monophonyRatio - lower.track.monophonyRatio) * 25;
+
+      if (upper.lowerName.includes('melody') || upper.lowerName.includes('rh') || upper.lowerName.includes('right')) {
+        score += 20;
+      }
+      if (
+        lower.lowerName.includes('chord') ||
+        lower.lowerName.includes('lh') ||
+        lower.lowerName.includes('left') ||
+        lower.lowerName.includes('accomp')
+      ) {
+        score += 20;
+      }
+
+      let suggestedOctaveShift = 0;
+      if (instrumentId === 'concertina') {
+        const tagged = [
+          ...upper.track.notes.slice(0, 400).map((n) => ({ midi: n.midi, handRole: 'rh' })),
+          ...lower.track.notes.slice(0, 400).map((n) => ({ midi: n.midi, handRole: 'lh' })),
+        ];
+        suggestedOctaveShift = autoFitConcertinaOctave(tagged, presetId);
+        const shiftSt = suggestedOctaveShift * 12;
+
+        let rhExact = 0;
+        for (const n of upper.track.notes) {
+          if (getCandidatesForMidi(presetId, n.midi + shiftSt, { hand: 'rh' }).some((c) => c.exact)) {
+            rhExact += 1;
+          }
+        }
+        let lhExact = 0;
+        for (const n of lower.track.notes) {
+          if (getCandidatesForMidi(presetId, n.midi + shiftSt, { hand: 'lh' }).some((c) => c.exact)) {
+            lhExact += 1;
+          }
+        }
+
+        const rhRatio = rhExact / Math.max(1, upper.track.notes.length);
+        const lhRatio = lhExact / Math.max(1, lower.track.notes.length);
+        const compatRatio = computeSplitBellowsCompatibility(upper.track.notes, lower.track.notes, shiftSt, presetId);
+
+        if (rhRatio < 0.85 || lhRatio < 0.85 || compatRatio < 0.85) {
+          continue;
+        }
+        score += rhRatio * 60 + lhRatio * 60 + compatRatio * 50;
+      }
+
+      if (!best || score > best.score) {
+        best = {
+          canAutoSplit: true,
+          lowerTrackIndex: lower.index,
+          upperTrackIndex: upper.index,
+          suggestedOctaveShift,
+          score,
+        };
+      }
+    }
+  }
+
+  return best
+    ? {
+        canAutoSplit: true,
+        lowerTrackIndex: best.lowerTrackIndex,
+        upperTrackIndex: best.upperTrackIndex,
+        suggestedOctaveShift: best.suggestedOctaveShift,
+      }
+    : empty;
+}
+
 /**
  * Calibrate tuning offset (A=440..445+ Hz heritage reeds vs modern A=440 Hz)
  * against the preset's reference Home R6 Push reed (C5 on C/G, G4 on G/D).
