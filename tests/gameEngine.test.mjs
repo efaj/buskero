@@ -205,3 +205,59 @@ test('Piano mode ignores microphone pitch and requires MIDI/key presses', () => 
   piano.update(0.01, { activeMidiKeys: new Set([60]) });
   assert.equal(piano.notes[0].status, 'perfect');
 });
+
+test('Concertina mode enforces ±40¢ pitch tolerance, ignores MIDI/QWERTY keys, and excludes unscored chord guides from scoring/wait', () => {
+  const engine = new GameEngine({ instrumentId: 'concertina', mode: 'realtime' });
+  engine.loadChart(
+    [
+      { ...makeChart([[72, 1.0]])[0], unscored: false, chordGroupId: 'cg-0' },
+      { ...makeChart([[60, 1.0]])[0], unscored: true, isGuide: true, chordGroupId: 'cg-0' },
+      { ...makeChart([[74, 2.0]])[0], unscored: false, chordGroupId: null },
+    ],
+    3.5,
+  );
+  engine.songTime = 0.96;
+  engine.isPlaying = true;
+
+  // Piano/MIDI virtual keys must NOT hit Concertina notes
+  engine.update(0.04, { activeMidiKeys: new Set([72, 60]) });
+  assert.equal(engine.notes[0].status, 'pending');
+
+  // 45¢ off is rejected under Concertina ±40¢ tolerance
+  engine.update(0.01, { pitch: { nearestMidi: 72, centsOff: 45, confidence: 0.9 } });
+  assert.equal(engine.notes[0].status, 'pending');
+
+  // 35¢ off matches as Good and visually marks unscored guide sibling without double counting
+  engine.update(0.01, { pitch: { nearestMidi: 72, centsOff: 35, confidence: 0.9 } });
+  assert.equal(engine.notes[0].status, 'good');
+  assert.equal(engine.notes[1].status, 'good');
+  assert.equal(engine.counts.good, 1);
+  assert.equal(engine.combo, 1);
+
+  // Let note 2 miss -> accuracy reflects only the 2 scored notes (0+1 good, 1 miss = 33%)
+  engine.songTime = 2.25;
+  engine.update(0.04, {});
+  assert.equal(engine.counts.miss, 1);
+  assert.equal(engine.getAccuracyPercent(), 33);
+
+  // Wait mode waits only on scored primary note, ignores MIDI keys, and completes on acoustic pitch
+  const waitEngine = new GameEngine({ instrumentId: 'concertina', mode: 'wait' });
+  waitEngine.loadChart(
+    [
+      { ...makeChart([[72, 0.5]])[0], unscored: false, chordGroupId: 'cg-w0' },
+      { ...makeChart([[60, 0.5]])[0], unscored: true, isGuide: true, chordGroupId: 'cg-w0' },
+    ],
+    1.5,
+  );
+  waitEngine.songTime = 0.48;
+  waitEngine.isPlaying = true;
+  waitEngine.update(0.05, { activeMidiKeys: new Set([72, 60]) });
+  assert.equal(waitEngine.isWaiting, true);
+  assert.equal(waitEngine.waitTargetIndices.length, 1);
+
+  waitEngine.update(0.08, { pitch: { nearestMidi: 72, centsOff: 12, confidence: 0.92 } });
+  assert.equal(waitEngine.isWaiting, false);
+  assert.equal(waitEngine.notes[0].status, 'perfect');
+  assert.equal(waitEngine.notes[1].status, 'perfect');
+  assert.equal(waitEngine.counts.perfect, 1);
+});

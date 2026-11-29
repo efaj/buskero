@@ -146,6 +146,7 @@ export class MicrophoneInputController {
     this.roomFilterEnabled = false;
     this.rmsThreshold = 0.012;
     this.tuningOffsetCents = 0;
+    this.clarityThreshold = 0;
     this.lastError = null;
     this.latestSample = { pitch: null, rms: 0, updatedAt: 0 };
     this.pitchListeners = new Set();
@@ -156,18 +157,22 @@ export class MicrophoneInputController {
     return () => this.pitchListeners.delete(cb);
   }
 
-  setCalibration({ rmsThreshold, tuningOffsetCents } = {}) {
+  setCalibration({ rmsThreshold, tuningOffsetCents, clarityThreshold } = {}) {
     if (rmsThreshold !== undefined) {
       this.rmsThreshold = Number(rmsThreshold) || 0.012;
     }
     if (tuningOffsetCents !== undefined) {
       this.tuningOffsetCents = Math.max(-100, Math.min(100, Number(tuningOffsetCents) || 0));
     }
+    if (clarityThreshold !== undefined) {
+      this.clarityThreshold = Math.max(0, Math.min(0.95, Number(clarityThreshold) || 0));
+    }
     if (this.worker) {
       this.worker.postMessage({
         type: 'config',
         rmsThreshold: this.rmsThreshold,
         tuningOffsetCents: this.tuningOffsetCents,
+        clarityThreshold: this.clarityThreshold,
       });
     }
   }
@@ -194,11 +199,12 @@ export class MicrophoneInputController {
     }
   }
 
-  async start({ roomFilterEnabled = false, rmsThreshold = 0.012, tuningOffsetCents = 0 } = {}) {
+  async start({ roomFilterEnabled = false, rmsThreshold = 0.012, tuningOffsetCents = 0, clarityThreshold = 0 } = {}) {
     this.stop();
     this.roomFilterEnabled = Boolean(roomFilterEnabled);
     this.rmsThreshold = rmsThreshold;
     this.tuningOffsetCents = Math.max(-100, Math.min(100, Number(tuningOffsetCents) || 0));
+    this.clarityThreshold = Math.max(0, Math.min(0.95, Number(clarityThreshold) || 0));
     this.lastError = null;
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -271,6 +277,7 @@ export class MicrophoneInputController {
           type: 'config',
           rmsThreshold: this.rmsThreshold,
           tuningOffsetCents: this.tuningOffsetCents,
+          clarityThreshold: this.clarityThreshold,
         });
         this.worker.onmessage = (event) => {
           if (event.data?.type === 'pitchResult') {
@@ -292,10 +299,12 @@ export class MicrophoneInputController {
           sumSq += frame[i] * frame[i];
         }
         const rms = Math.sqrt(sumSq / Math.max(1, frame.length));
-        const pitch = detectPitchYIN(frame, sampleRate, {
+        const rawPitch = detectPitchYIN(frame, sampleRate, {
           rmsThreshold: this.rmsThreshold,
           tuningOffsetCents: this.tuningOffsetCents,
         });
+        const pitch =
+          this.clarityThreshold > 0 && rawPitch && rawPitch.confidence < this.clarityThreshold ? null : rawPitch;
         this._publishPitchSample(pitch, rms);
       };
       this.mode = 'worklet-main';
@@ -378,10 +387,12 @@ export class MicrophoneInputController {
     }
     const rms = Math.sqrt(sumSq / this.buffer.length);
 
-    const pitch = detectPitchYIN(this.buffer, this.audioContext.sampleRate, {
+    const rawPitch = detectPitchYIN(this.buffer, this.audioContext.sampleRate, {
       rmsThreshold: this.rmsThreshold,
       tuningOffsetCents: this.tuningOffsetCents,
     });
+    const pitch =
+      this.clarityThreshold > 0 && rawPitch && rawPitch.confidence < this.clarityThreshold ? null : rawPitch;
 
     this.latestSample = {
       pitch,

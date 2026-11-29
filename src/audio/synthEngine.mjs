@@ -150,6 +150,11 @@ export class SynthEngine {
       filter.type = 'bandpass';
       filter.frequency.setValueAtTime(Math.min(2600, freq * 2.4), when);
       filter.Q.setValueAtTime(1.2, when);
+    } else if (voiceType === 'concertina') {
+      osc.type = 'sawtooth';
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(Math.min(3600, freq * 3.0), when);
+      filter.Q.setValueAtTime(1.4, when);
     } else {
       osc.type = 'triangle';
       filter.type = 'lowpass';

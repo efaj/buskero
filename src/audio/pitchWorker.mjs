@@ -2,6 +2,7 @@ import { detectPitchYIN } from './pitchDetector.mjs';
 
 let rmsThreshold = 0.012;
 let tuningOffsetCents = 0;
+let clarityThreshold = 0;
 let workletPort = null;
 
 function computeRms(buffer) {
@@ -17,10 +18,11 @@ function handleFrame(payload) {
   if (!frame || !sampleRate) return;
 
   const rms = computeRms(frame);
-  const pitch = detectPitchYIN(frame, sampleRate, {
+  const rawPitch = detectPitchYIN(frame, sampleRate, {
     rmsThreshold,
     tuningOffsetCents,
   });
+  const pitch = clarityThreshold > 0 && rawPitch && rawPitch.confidence < clarityThreshold ? null : rawPitch;
 
   self.postMessage({
     type: 'pitchResult',
@@ -40,6 +42,9 @@ self.onmessage = (event) => {
     }
     if (data.tuningOffsetCents !== undefined) {
       tuningOffsetCents = Math.max(-100, Math.min(100, Number(data.tuningOffsetCents) || 0));
+    }
+    if (data.clarityThreshold !== undefined) {
+      clarityThreshold = Math.max(0, Math.min(0.95, Number(data.clarityThreshold) || 0));
     }
     return;
   }

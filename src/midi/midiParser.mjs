@@ -551,6 +551,7 @@ export function buildMidiBuffer({
 const COMFORTABLE_CONCERT_RANGES = {
   strings: [55, 88],
   saxophone: [49, 81], // Alto Eb comfort concert range (~Db3..A5)
+  concertina: [60, 88], // 30/20-key C/G comfort melodic range (C4..E6)
   piano: [48, 84],
 };
 
@@ -558,6 +559,11 @@ function getStringsRange(stringsPreset) {
   if (stringsPreset === 'violin_5') return [48, 88];
   if (stringsPreset === 'viola_4') return [48, 80];
   return COMFORTABLE_CONCERT_RANGES.strings;
+}
+
+function getConcertinaRange(concertinaPreset) {
+  if (concertinaPreset === '30_gd_wheatstone') return [55, 83];
+  return COMFORTABLE_CONCERT_RANGES.concertina;
 }
 
 /**
@@ -572,7 +578,9 @@ export function recommendLeadTrack(parsedMidi, instrumentId = 'strings', options
   const [prefMin, prefMax] =
     instrumentId === 'strings'
       ? getStringsRange(options.stringsPreset)
-      : (COMFORTABLE_CONCERT_RANGES[instrumentId] ?? [55, 84]);
+      : instrumentId === 'concertina'
+        ? getConcertinaRange(options.concertinaPreset)
+        : (COMFORTABLE_CONCERT_RANGES[instrumentId] ?? [55, 84]);
   let bestIdx = 0;
   let bestScore = -Infinity;
 
@@ -584,9 +592,19 @@ export function recommendLeadTrack(parsedMidi, instrumentId = 'strings', options
     const rangePenalty = Math.abs(avgMidi - center) * 0.6;
 
     let score = Math.min(t.noteCount, 300) * 0.25 - rangePenalty;
-    if (instrumentId === 'strings' || instrumentId === 'saxophone') {
+    if (instrumentId === 'strings' || instrumentId === 'saxophone' || instrumentId === 'concertina') {
       score += t.monophonyRatio * 120;
-      if (t.program >= 40 && t.program <= 79) score += 25; // Strings / Winds
+      if (instrumentId === 'concertina') {
+        if (
+          (t.program >= 20 && t.program <= 23) ||
+          (t.program >= 40 && t.program <= 41) ||
+          (t.program >= 72 && t.program <= 79)
+        ) {
+          score += 25;
+        }
+      } else if (t.program >= 40 && t.program <= 79) {
+        score += 25; // Strings / Winds
+      }
     } else {
       // Piano prefers richer polyphonic or main keyboard tracks
       score += Math.min(t.noteCount, 500) * 0.2;
@@ -601,7 +619,12 @@ export function recommendLeadTrack(parsedMidi, instrumentId = 'strings', options
       lowerName.includes('violin') ||
       lowerName.includes('viola') ||
       lowerName.includes('string') ||
-      lowerName.includes('sax')
+      lowerName.includes('sax') ||
+      lowerName.includes('concertina') ||
+      lowerName.includes('accordion') ||
+      lowerName.includes('fiddle') ||
+      lowerName.includes('flute') ||
+      lowerName.includes('whistle')
     ) {
       score += 40;
     }
