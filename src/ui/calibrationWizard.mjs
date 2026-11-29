@@ -688,6 +688,50 @@ async function processAndSaveGuidedCalibration(ctx) {
   renderCalibrationStepStrip(ctx, session);
 }
 
+async function resetActiveInstrumentCalibration(ctx, { rebuildSession = false } = {}) {
+  const {
+    applyTuningOffsetCents,
+    calibrationScratch,
+    els,
+    game,
+    getCurrentCalibrationPresetKey,
+    isMicInstrument,
+    localStore,
+    rebuildChartFromCurrentSong,
+    state,
+    syncActiveCalibrationProfile,
+    updateRangeProgressFallback,
+  } = ctx;
+
+  const presetKey = getCurrentCalibrationPresetKey();
+  localStore.deleteCalibrationProfile(presetKey);
+  await calibrationScratch.purgeAllRecordings();
+
+  if (isMicInstrument(state.instrumentId)) {
+    applyTuningOffsetCents(0, { persist: true, instrumentId: state.instrumentId });
+  } else {
+    els.latencySlider.value = '0';
+    els.latencyOutput.textContent = '0 ms';
+    game.setLatencyOffsetMs(0);
+    localStore.savePreferences({ latencyOffsetMs: 0 });
+    updateRangeProgressFallback(els.latencySlider);
+  }
+
+  syncActiveCalibrationProfile();
+  if (state.instrumentId === 'piano') {
+    rebuildChartFromCurrentSong();
+  }
+
+  if (rebuildSession && state.calibrationSession) {
+    state.calibrationSession.existingProfile = null;
+    state.calibrationSession.noteResults.clear();
+    state.calibrationSession.ambientResult = null;
+    state.calibrationSession.pianoResult = { lowestMidi: null, highestMidi: null, tapDeltasMs: [] };
+    els.calibrationSummaryCard.hidden = true;
+    jumpCalibrationToStep(ctx, 0);
+  }
+}
+
 function teardownGuidedCalibrationSession(ctx) {
   const { calibrationScratch, mic, midiInput, state } = ctx;
   const session = state.calibrationSession;
@@ -701,4 +745,182 @@ function teardownGuidedCalibrationSession(ctx) {
   }
   state.calibrationSession = null;
   calibrationScratch.purgeAllRecordings().catch(() => {});
+}
+
+async function openGuidedCalibrationModal(ctx) {
+  const {
+    els,
+    enableMicrophone,
+    game,
+    getCurrentCalibrationPresetKey,
+    isMicInstrument,
+    localStore,
+    mic,
+    midiInput,
+    state,
+    synth,
+  } = ctx;
+
+  if (state.calibrationSession) {
+    teardownGuidedCalibrationSession(ctx);
+  }
+  if (game.isPlaying) {
+    game.isPlaying = false;
+    synth.stopAllVoices();
+  }
+
+  const instrumentId = state.instrumentId;
+  const isMic = isMicInstrument(instrumentId);
+  if (isMic) {
+    if (!state.micActive) {
+      const ok = await enableMicrophone({ auto: false });
+      if (!ok) return;
+    }
+    await mic.resumeIfSuspended();
+  } else {
+    await synth.ensureContext();
+    midiInput.enableKeyboardFallback();
+  }
+
+  const presetKey = getCurrentCalibrationPresetKey(instrumentId);
+  const existingProfile = localStore.getCalibrationProfile(presetKey);
+  const steps = buildCalibrationSteps(instrumentId, {
+    stringsPreset: state.stringsPreset,
+    saxTransposition: state.saxTransposition,
+    concertinaPreset: state.concertinaPreset,
+    rowId: 'home',
+  });
+
+  const subtitle =
+    instrumentId === 'concertina'
+      ? `Concertina · ${getConcertinaPreset(state.concertinaPreset).label}`
+      : instrumentId === 'strings'
+        ? `Strings · ${(STRINGS_PRESETS[state.stringsPreset] ?? STRINGS_PRESETS.violin_4).shortLabel}`
+        : instrumentId === 'saxophone'
+          ? 'Saxophone · 5-Note Register Sweep'
+          : 'Piano · Range & Latency Calibration';
+  els.calibrationDialogSubtitle.textContent = subtitle;
+  els.calibrationSummaryCard.hidden = true;
+  els.calibrationClippingBanner.hidden = true;
+
+  const session = {
+    instrumentId,
+    presetKey,
+    concertinaPreset: state.concertinaPreset,
+    rowId: 'home',
+    steps,
+    activeIndex: 0,
+    paused: false,
+    capturePhase: 'holding',
+    pcmChunks: [],
+    pcmSampleCount: 0,
+    quietReleaseMs: 0,
+    releaseStartedAt: 0,
+    failedRetry: false,
+    lastCapturedMidi: null,
+    ambientResult: null,
+    noteResults: new Map(),
+    pianoResult: {
+      lowestMidi: existingProfile?.pianoRange?.minKey ?? null,
+      highestMidi: existingProfile?.pianoRange?.maxKey ?? null,
+      tapDeltasMs: [],
+    },
+    existingProfile,
+    detectedSaxTransposition: null,
+    tapClickSchedule: null,
+    timers: [],
+    unsubRaw: null,
+    unsubMidi: null,
+  };
+
+  state.calibrationSession = session;
+
+  if (isMic) {
+    mic.setCalibration({ captureRawAudio: true });
+    session.unsubRaw = mic.onRawAudioChunk((chunk, sr) => {
+      handleCalibrationRawAudioChunk(ctx, chunk, sr);
+    });
+  } else {
+    session.unsubMidi = midiInput.onNoteEvent((ev) => {
+      handleCalibrationMidiEvent(ctx, ev);
+    });
+  }
+
+  jumpCalibrationToStep(ctx, 0);
+  if (!els.calibrationDialog.open) {
+    els.calibrationDialog.showModal();
+  }
+}
+
+export function createCalibrationWizard(deps) {
+  const ctx = deps;
+  const { els, state } = ctx;
+
+  function bindEvents() {
+    els.saxCalibrateBtn.addEventListener('click', () => openGuidedCalibrationModal(ctx));
+    els.stringsCalibrateBtn.addEventListener('click', () => openGuidedCalibrationModal(ctx));
+    els.pianoCalibrateBtn.addEventListener('click', () => openGuidedCalibrationModal(ctx));
+    els.concertinaCalibrateBtn.addEventListener('click', () => openGuidedCalibrationModal(ctx));
+    els.openGuidedCalibrationBtn.addEventListener('click', () => openGuidedCalibrationModal(ctx));
+
+    for (const resetBtn of [
+      els.stringsResetCalBtn,
+      els.saxResetCalBtn,
+      els.concertinaResetCalBtn,
+      els.pianoResetCalBtn,
+    ]) {
+      resetBtn.addEventListener('click', () => {
+        resetActiveInstrumentCalibration(ctx, { rebuildSession: false });
+      });
+    }
+
+    for (const rowBtn of els.calibrationRowBar.querySelectorAll('.calibration-row-pill')) {
+      rowBtn.addEventListener('click', () => {
+        const session = state.calibrationSession;
+        if (session?.instrumentId !== 'concertina') return;
+        const nextRowId = rowBtn.dataset.rowId;
+        if (!nextRowId || nextRowId === session.rowId) return;
+        session.rowId = nextRowId;
+        session.steps = buildCalibrationSteps('concertina', {
+          concertinaPreset: session.concertinaPreset,
+          rowId: nextRowId,
+          includeAmbient: nextRowId === 'home' && !session.ambientResult,
+        });
+        jumpCalibrationToStep(ctx, 0);
+      });
+    }
+
+    els.calibrationRedoBtn.addEventListener('click', () => {
+      const session = state.calibrationSession;
+      if (session) jumpCalibrationToStep(ctx, session.activeIndex);
+    });
+
+    els.calibrationSkipBtn.addEventListener('click', () => {
+      if (state.calibrationSession) {
+        advanceCalibrationToNextStep(ctx, state.calibrationSession);
+      }
+    });
+
+    els.calibrationPauseBtn.addEventListener('click', () => {
+      const session = state.calibrationSession;
+      if (!session) return;
+      session.paused = !session.paused;
+      renderCalibrationActiveStep(ctx, session);
+    });
+
+    els.calibrationProcessBtn.addEventListener('click', () => {
+      processAndSaveGuidedCalibration(ctx);
+    });
+
+    els.calibrationResetPresetBtn.addEventListener('click', () => {
+      resetActiveInstrumentCalibration(ctx, { rebuildSession: true });
+    });
+  }
+
+  return {
+    open: () => openGuidedCalibrationModal(ctx),
+    reset: (opts) => resetActiveInstrumentCalibration(ctx, opts),
+    teardown: () => teardownGuidedCalibrationSession(ctx),
+    bindEvents,
+  };
 }
