@@ -1,4 +1,6 @@
 import { midiToNoteName } from '../midi/midiParser.mjs';
+import { applyCalibrationToPitch } from './pitchCalibration.mjs';
+import { detectPolyphonicReeds } from './polyphonicDetector.mjs';
 
 /**
  * Pure YIN monophonic pitch detector for Strings (Violin / 5-String / Viola), Saxophone, and single-note Piano mic input.
@@ -147,9 +149,15 @@ export class MicrophoneInputController {
     this.rmsThreshold = 0.012;
     this.tuningOffsetCents = 0;
     this.clarityThreshold = 0;
+    this.polyphonicEnabled = false;
+    this.calibrationOffsets = null;
+    this.harmonicWeights = null;
+    this.captureRawAudio = false;
     this.lastError = null;
     this.latestSample = { pitch: null, rms: 0, updatedAt: 0 };
     this.pitchListeners = new Set();
+    this.rawAudioListeners = new Set();
+    this._lastAnalyserCaptureAt = 0;
   }
 
   onPitchSample(cb) {
@@ -157,7 +165,27 @@ export class MicrophoneInputController {
     return () => this.pitchListeners.delete(cb);
   }
 
-  setCalibration({ rmsThreshold, tuningOffsetCents, clarityThreshold } = {}) {
+  onRawAudioChunk(cb) {
+    this.rawAudioListeners.add(cb);
+    return () => this.rawAudioListeners.delete(cb);
+  }
+
+  _publishRawAudioChunk(chunk, sampleRate) {
+    if (!this.captureRawAudio || !chunk || chunk.length === 0 || this.rawAudioListeners.size === 0) return;
+    for (const cb of this.rawAudioListeners) {
+      cb(chunk, sampleRate);
+    }
+  }
+
+  setCalibration({
+    rmsThreshold,
+    tuningOffsetCents,
+    clarityThreshold,
+    polyphonicEnabled,
+    calibrationOffsets,
+    harmonicWeights,
+    captureRawAudio,
+  } = {}) {
     if (rmsThreshold !== undefined) {
       this.rmsThreshold = Number(rmsThreshold) || 0.012;
     }
@@ -167,12 +195,29 @@ export class MicrophoneInputController {
     if (clarityThreshold !== undefined) {
       this.clarityThreshold = Math.max(0, Math.min(0.95, Number(clarityThreshold) || 0));
     }
+    if (polyphonicEnabled !== undefined) {
+      this.polyphonicEnabled = Boolean(polyphonicEnabled);
+    }
+    if (calibrationOffsets !== undefined) {
+      this.calibrationOffsets = calibrationOffsets ?? null;
+    }
+    if (harmonicWeights !== undefined) {
+      this.harmonicWeights = Array.isArray(harmonicWeights) ? harmonicWeights : null;
+    }
+    if (captureRawAudio !== undefined) {
+      this.captureRawAudio = Boolean(captureRawAudio);
+      this._lastAnalyserCaptureAt = 0;
+    }
     if (this.worker) {
       this.worker.postMessage({
         type: 'config',
         rmsThreshold: this.rmsThreshold,
         tuningOffsetCents: this.tuningOffsetCents,
         clarityThreshold: this.clarityThreshold,
+        polyphonicEnabled: this.polyphonicEnabled,
+        calibrationOffsets: this.calibrationOffsets,
+        harmonicWeights: this.harmonicWeights,
+        captureRawAudio: this.captureRawAudio,
       });
     }
   }
@@ -199,12 +244,30 @@ export class MicrophoneInputController {
     }
   }
 
-  async start({ roomFilterEnabled = false, rmsThreshold = 0.012, tuningOffsetCents = 0, clarityThreshold = 0 } = {}) {
+  async start({
+    roomFilterEnabled = false,
+    rmsThreshold = 0.012,
+    tuningOffsetCents = 0,
+    clarityThreshold = 0,
+    polyphonicEnabled = false,
+    calibrationOffsets = undefined,
+    harmonicWeights = undefined,
+    captureRawAudio = false,
+  } = {}) {
     this.stop();
     this.roomFilterEnabled = Boolean(roomFilterEnabled);
     this.rmsThreshold = rmsThreshold;
     this.tuningOffsetCents = Math.max(-100, Math.min(100, Number(tuningOffsetCents) || 0));
     this.clarityThreshold = Math.max(0, Math.min(0.95, Number(clarityThreshold) || 0));
+    this.polyphonicEnabled = Boolean(polyphonicEnabled);
+    if (calibrationOffsets !== undefined) {
+      this.calibrationOffsets = calibrationOffsets ?? null;
+    }
+    if (harmonicWeights !== undefined) {
+      this.harmonicWeights = Array.isArray(harmonicWeights) ? harmonicWeights : null;
+    }
+    this.captureRawAudio = Boolean(captureRawAudio);
+    this._lastAnalyserCaptureAt = 0;
     this.lastError = null;
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -250,6 +313,56 @@ export class MicrophoneInputController {
     }
   }
 
+  _analyzeFrameFallback(frame, sampleRate, rms) {
+    const uncalibratedPitch = detectPitchYIN(frame, sampleRate, {
+      rmsThreshold: this.rmsThreshold,
+      tuningOffsetCents: 0,
+    });
+    const calibratedPitch = applyCalibrationToPitch(uncalibratedPitch, this.calibrationOffsets, this.tuningOffsetCents);
+    let pitch =
+      this.clarityThreshold > 0 && calibratedPitch && calibratedPitch.confidence < this.clarityThreshold
+        ? null
+        : calibratedPitch;
+
+    if (this.polyphonicEnabled) {
+      const effectiveClarity = this.clarityThreshold > 0 ? this.clarityThreshold : 0.55;
+      const polyPitches = detectPolyphonicReeds(frame, sampleRate, {
+        rmsThreshold: this.rmsThreshold,
+        tuningOffsetCents: this.tuningOffsetCents,
+        midiOffsets: this.calibrationOffsets,
+        harmonicWeights: this.harmonicWeights,
+        clarityThreshold: effectiveClarity,
+        yinPitch: calibratedPitch,
+      });
+      if (polyPitches.length > 0) {
+        if (!pitch || !polyPitches.some((p) => p.midi === pitch.nearestMidi)) {
+          const primary = polyPitches.reduce(
+            (best, cur) => (cur.confidence > best.confidence ? cur : best),
+            polyPitches[0],
+          );
+          pitch = { ...primary, rms };
+        }
+        pitch.detectedPitches = polyPitches;
+      } else if (pitch && pitch.confidence >= Math.max(0.85, effectiveClarity)) {
+        pitch.detectedPitches = [
+          {
+            midi: pitch.nearestMidi,
+            nearestMidi: pitch.nearestMidi,
+            noteName: pitch.noteName,
+            frequencyHz: pitch.frequencyHz,
+            rawMidiFloat: pitch.rawMidiFloat,
+            midiFloat: pitch.midiFloat,
+            centsOff: pitch.centsOff,
+            confidence: pitch.confidence,
+          },
+        ];
+      } else {
+        pitch = null;
+      }
+    }
+    return pitch;
+  }
+
   async _tryStartWorkletPipeline() {
     if (!this.audioContext?.audioWorklet || typeof AudioWorkletNode !== 'function') {
       return false;
@@ -278,10 +391,20 @@ export class MicrophoneInputController {
           rmsThreshold: this.rmsThreshold,
           tuningOffsetCents: this.tuningOffsetCents,
           clarityThreshold: this.clarityThreshold,
+          polyphonicEnabled: this.polyphonicEnabled,
+          calibrationOffsets: this.calibrationOffsets,
+          harmonicWeights: this.harmonicWeights,
+          captureRawAudio: this.captureRawAudio,
         });
         this.worker.onmessage = (event) => {
           if (event.data?.type === 'pitchResult') {
             this._publishPitchSample(event.data.pitch, event.data.rms);
+            if (event.data.pcmChunk) {
+              this._publishRawAudioChunk(
+                event.data.pcmChunk,
+                event.data.sampleRate || this.audioContext?.sampleRate || 48000,
+              );
+            }
           }
         };
         const channel = new MessageChannel();
@@ -299,13 +422,11 @@ export class MicrophoneInputController {
           sumSq += frame[i] * frame[i];
         }
         const rms = Math.sqrt(sumSq / Math.max(1, frame.length));
-        const rawPitch = detectPitchYIN(frame, sampleRate, {
-          rmsThreshold: this.rmsThreshold,
-          tuningOffsetCents: this.tuningOffsetCents,
-        });
-        const pitch =
-          this.clarityThreshold > 0 && rawPitch && rawPitch.confidence < this.clarityThreshold ? null : rawPitch;
+        const pitch = this._analyzeFrameFallback(frame, sampleRate, rms);
         this._publishPitchSample(pitch, rms);
+        if (this.captureRawAudio) {
+          this._publishRawAudioChunk(frame.slice(Math.max(0, frame.length - 512)), sampleRate);
+        }
       };
       this.mode = 'worklet-main';
       return true;
@@ -342,6 +463,8 @@ export class MicrophoneInputController {
   stop() {
     this.active = false;
     this.mode = 'idle';
+    this.captureRawAudio = false;
+    this._lastAnalyserCaptureAt = 0;
     this.latestSample = { pitch: null, rms: 0, updatedAt: 0 };
     this._cleanupWorkletAndWorker();
     if (this.source) {
@@ -387,12 +510,18 @@ export class MicrophoneInputController {
     }
     const rms = Math.sqrt(sumSq / this.buffer.length);
 
-    const rawPitch = detectPitchYIN(this.buffer, this.audioContext.sampleRate, {
-      rmsThreshold: this.rmsThreshold,
-      tuningOffsetCents: this.tuningOffsetCents,
-    });
-    const pitch =
-      this.clarityThreshold > 0 && rawPitch && rawPitch.confidence < this.clarityThreshold ? null : rawPitch;
+    const pitch = this._analyzeFrameFallback(this.buffer, this.audioContext.sampleRate, rms);
+    if (this.captureRawAudio && this.rawAudioListeners.size > 0) {
+      const sr = this.audioContext.sampleRate;
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const dtSec =
+        this._lastAnalyserCaptureAt > 0
+          ? Math.min(0.05, Math.max(0.005, (nowMs - this._lastAnalyserCaptureAt) / 1000))
+          : 0.016;
+      this._lastAnalyserCaptureAt = nowMs;
+      const nSamples = Math.min(this.buffer.length, Math.max(256, Math.round(dtSec * sr)));
+      this._publishRawAudioChunk(this.buffer.slice(this.buffer.length - nSamples), sr);
+    }
 
     this.latestSample = {
       pitch,
