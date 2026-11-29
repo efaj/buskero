@@ -3,6 +3,7 @@ import {
   BaseHighwayRenderer,
   computeLaneGeometries,
   drawCenterPill,
+  drawConcertinaHeaderHud,
   drawHeaderBar,
   drawIntonationGauge,
   drawShapeSymbol,
@@ -1526,6 +1527,9 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       layout,
       rackMetrics,
       highlightedStringIds,
+      highlightedConcertinaRows,
+      activeDirection,
+      upcomingAirCue,
       laneSpans,
       config,
       hudLabels,
@@ -1537,11 +1541,65 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
 
     ctx.clearRect(0, 0, width, height);
 
-    // Draw Strings / Sax / Piano compact labels above or onto projected 3D note blocks
+    // Draw Strings / Concertina / Sax / Piano compact labels above or onto projected 3D note blocks
     for (const item of hudLabels) {
       const { center, note, alpha } = item;
-      const scale = Math.max(0.38, center.scale);
       ctx.save();
+
+      if (item.kind === 'concertina-chevron') {
+        const scale = Math.max(0.55, center.scale);
+        ctx.globalAlpha = 0.88 * Math.min(1, center.fog + 0.25);
+        ctx.fillStyle = item.direction === 'pull' ? '#00b4ff' : '#ff6b2b';
+        ctx.font = `900 ${Math.round(13 * scale)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.direction === 'pull' ? '<>' : '><', center.x, center.y);
+        ctx.restore();
+        continue;
+      }
+
+      if (item.kind === 'concertina-air') {
+        const scale = Math.max(0.65, center.scale);
+        const pillW = Math.round(64 * scale);
+        const pillH = Math.round(18 * scale);
+        roundRectPath(ctx, center.x - pillW / 2, center.y - pillH / 2, pillW, pillH, 9);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fill();
+        ctx.fillStyle = '#090d16';
+        ctx.font = `900 ${Math.round(10 * scale)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('[AIR]', center.x, center.y + 0.5);
+        ctx.restore();
+        continue;
+      }
+
+      if (item.kind === 'concertina-hurdle') {
+        const cScale = Math.max(0.62, center.scale);
+        ctx.globalAlpha = note.unscored ? alpha * 0.85 : alpha;
+        const badgeY = center.y - 10 * cScale;
+        const label = note.badgeText;
+        ctx.font = `800 ${Math.round(10.5 * cScale)}px system-ui, sans-serif`;
+        const tw = ctx.measureText(label).width;
+        const padX = Math.round(10 * cScale);
+        const boxW = tw + padX * 2;
+        const boxH = Math.round(17 * cScale);
+        roundRectPath(ctx, center.x - boxW / 2, badgeY - boxH / 2, boxW, boxH, boxH / 2);
+        ctx.fillStyle = isDark ? 'rgba(9, 13, 22, 0.92)' : 'rgba(255, 255, 255, 0.94)';
+        ctx.fill();
+        ctx.strokeStyle = note.color;
+        ctx.lineWidth = note.unscored ? 1.2 : 1.8;
+        ctx.stroke();
+
+        ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, center.x, badgeY + 0.5);
+        ctx.restore();
+        continue;
+      }
+
+      const scale = Math.max(0.38, center.scale);
       ctx.globalAlpha = alpha;
 
       if (item.kind === 'strings-stack') {
@@ -1660,6 +1718,59 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         ctx.textBaseline = 'middle';
         ctx.fillText(s.label, pt.x, labelY);
       }
+    } else if (config.id === 'concertina') {
+      const rows = config.rows ?? [];
+      const rCount = rows.length;
+      const badgeBg = isDark ? 'rgba(9, 13, 22, 0.94)' : 'rgba(255, 255, 255, 0.94)';
+      for (let rowIdx = 0; rowIdx < rCount; rowIdx += 1) {
+        const rowDef = rows[rowIdx];
+        const hRow = rackMetrics.hForRowIndex(rowIdx);
+        const leftPt = projectDeckPoint(0, 0, hRow, layout);
+        const rightPt = projectDeckPoint(1, 0, hRow, layout);
+        const leftLit = highlightedConcertinaRows?.has(`lh:${rowIdx}`);
+        const rightLit = highlightedConcertinaRows?.has(`rh:${rowIdx}`);
+
+        const leftBoxX = Math.max(4, leftPt.x - 10);
+        roundRectPath(ctx, leftBoxX, leftPt.y - 7.5, 42, 15, 7.5);
+        ctx.fillStyle = badgeBg;
+        ctx.fill();
+        ctx.strokeStyle = leftLit ? '#f8fafc' : '#475569';
+        ctx.lineWidth = leftLit ? 1.8 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = isDark ? '#e2e8f0' : '#0f172a';
+        ctx.font = '800 9.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(rowDef.shortLabel, leftBoxX + 21, leftPt.y + 0.5);
+
+        const rightBoxX = Math.min(width - 46, rightPt.x - 32);
+        roundRectPath(ctx, rightBoxX, rightPt.y - 7.5, 42, 15, 7.5);
+        ctx.fillStyle = badgeBg;
+        ctx.fill();
+        ctx.strokeStyle = rightLit ? '#f8fafc' : '#475569';
+        ctx.lineWidth = rightLit ? 1.8 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = isDark ? '#e2e8f0' : '#0f172a';
+        ctx.fillText(rowDef.shortLabel, rightBoxX + 21, rightPt.y + 0.5);
+      }
+
+      // Perspective-aligned foreground column headers below the bottom gate
+      for (const s of laneSpans) {
+        const pt = projectDeckPoint(s.uCenter, -0.014, 0, layout);
+        const labelY = Math.min(height - 20, pt.y + 12);
+        ctx.fillStyle = s.isReach ? palette.muted : isDark ? '#e2e8f0' : '#0f172a';
+        ctx.font = '700 10px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(s.label, pt.x, labelY);
+        if (s.sublabel) {
+          ctx.fillStyle = palette.muted;
+          ctx.font = '600 8.5px system-ui, sans-serif';
+          ctx.fillText(s.sublabel, pt.x, Math.min(height - 8, labelY + 11));
+        }
+      }
     } else {
       for (const s of laneSpans) {
         const pt = projectDeckPoint(s.uCenter, -0.032, 7, layout);
@@ -1684,7 +1795,7 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       drawIntonationGauge(ctx, plotX, plotW, gaugeY, detectedPitch, readout, isDark);
     }
 
-    // Header bar: Strings removes top fingering/strings bar and hosts the Intonation Gauge cleanly at the top; Sax/Piano keeps lane header
+    // Header bar: Strings hosts top Intonation Gauge; Concertina hosts top Bellows/AIR/Mic HUD; Sax/Piano keeps lane header
     const plotX = 16;
     const plotW = width - 32;
     if (config.id === 'strings') {
@@ -1706,6 +1817,16 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       ctx.lineTo(plotX + plotW, headerH);
       ctx.stroke();
       ctx.restore();
+    } else if (config.id === 'concertina') {
+      drawConcertinaHeaderHud(ctx, {
+        width,
+        headerH,
+        direction: activeDirection,
+        upcomingAirCue,
+        detectedPitch,
+        palette,
+        isDark,
+      });
     } else {
       const headerGeoms = computeLaneGeometries(config, plotX, plotW);
       drawHeaderBar(ctx, width, config, headerGeoms, plotX, plotW, headerH, palette, isDark);
@@ -1717,7 +1838,9 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       const msg =
         config.id === 'saxophone'
           ? `HOLD: ${target.badgeText} (Concert ${target.concertName})`
-          : `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
+          : config.id === 'concertina'
+            ? target.waitPrompt || `${String(target.direction || 'push').toUpperCase()} • ${target.badgeText}`
+            : `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
       drawCenterPill(ctx, width / 2, headerH + 26, msg, target.color || '#f59e0b', '#090d16');
     } else if (gameSnapshot?.lastJudgment && gameSnapshot.songTime - gameSnapshot.lastJudgment.time < 0.75) {
       const j = gameSnapshot.lastJudgment;
