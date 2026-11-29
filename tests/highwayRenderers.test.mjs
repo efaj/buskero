@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mapSequenceToHighway as mapConcertinaSequence } from '../src/instruments/concertina.mjs';
 import { getHighwayConfig as getPianoConfig } from '../src/instruments/piano.mjs';
 import { getHighwayConfig as getSaxConfig } from '../src/instruments/saxophone.mjs';
 import {
@@ -7,7 +8,12 @@ import {
   mapNoteToHighway as mapStringsNote,
 } from '../src/instruments/strings.mjs';
 import { BaseHighwayRenderer, createHighwayViewSwitcher } from '../src/ui/baseHighwayRenderer.mjs';
-import { computeStringsRackMetrics, desaturateRgb, Highway3DRenderer } from '../src/ui/highway3dRenderer.mjs';
+import {
+  computeConcertinaRackMetrics,
+  computeStringsRackMetrics,
+  desaturateRgb,
+  Highway3DRenderer,
+} from '../src/ui/highway3dRenderer.mjs';
 import { Highway2DRenderer, HighwayRenderer } from '../src/ui/highwayRenderer.mjs';
 import { createDeckLayout, projectDeckPoint } from '../src/ui/perspective3d.mjs';
 
@@ -28,6 +34,7 @@ function makeMock2DContext(drawCalls = null) {
     clip: noop,
     fill: noop,
     stroke: noop,
+    setLineDash: noop,
     fillText: (...args) => drawCalls?.fillText.push(args),
     setTransform: noop,
     measureText: (t) => ({ width: String(t).length * 7 }),
@@ -46,6 +53,7 @@ function makeMockWebGLContext() {
     COLOR_BUFFER_BIT: 0x4000,
     BLEND: 0x0be2,
     SRC_ALPHA: 0x0302,
+    ONE: 1,
     ONE_MINUS_SRC_ALPHA: 0x0303,
     FLOAT: 0x1406,
     TRIANGLES: 0x0004,
@@ -462,6 +470,91 @@ test('Strings 2D and 3D renderers support violin_4, violin_5, viola_4, full-widt
           `5-string row ${r} must maintain >= 4.5px separation below row ${r - 1} at z=${zCenter}`,
         );
       }
+    }
+
+    r3d.dispose();
+    r2d.dispose();
+  } finally {
+    restoreDom();
+  }
+});
+
+test('Concertina 2D and 3D renderers render 2-row/3-row hurdles, additive sustain tails, 0.30 idle bottom bars, Bellows HUD, and Wait prompts', () => {
+  const drawCalls = { fillRect: [], fillText: [], arc: [] };
+  const restoreDom = installDomShim(drawCalls);
+  try {
+    const container = globalThis.document.createElement('div');
+    const sharedCanvas = globalThis.document.createElement('canvas');
+    sharedCanvas.id = 'highway-canvas';
+    container.appendChild(sharedCanvas);
+
+    const r2d = new Highway2DRenderer({ canvas: sharedCanvas }).mount(container);
+    const r3d = new Highway3DRenderer().mount(container);
+
+    const layout = createDeckLayout({ width: 900, height: 580, headerH: 56, footerH: 52, fovDepth: 2.15 });
+    const metrics2 = computeConcertinaRackMetrics(layout, 2);
+    const metrics3 = computeConcertinaRackMetrics(layout, 3);
+    assert.equal(metrics2.rowCount, 2);
+    assert.equal(metrics3.rowCount, 3);
+    assert.ok(metrics3.hForRowIndex(2) > metrics3.hForRowIndex(1));
+    assert.ok(metrics3.hForRowIndex(1) > metrics3.hForRowIndex(0));
+    assert.ok(Math.abs(metrics3.activeHalfH - metrics3.inactiveHalfH * 3) < 1e-6);
+
+    for (const presetId of ['30_cg_wheatstone', '20_cg']) {
+      drawCalls.fillText.length = 0;
+      const { mappedNotes, config } = mapConcertinaSequence(
+        [
+          { midi: 72, startTime: 0.4, endTime: 1.2, duration: 0.8 },
+          { midi: 60, startTime: 0.4, endTime: 1.2, duration: 0.8 },
+        ],
+        { concertinaPreset: presetId, solverMode: 'beginner', polyphonyMode: 'accompaniment_guides' },
+      );
+      const renderedNotes = mappedNotes.map((n, idx) => ({ ...n, id: idx, status: 'pending' }));
+      const frame = {
+        config: {
+          ...config,
+          airCues: [{ id: 'air-0', timeSec: 1.4, action: 'vent', label: '[AIR] Close', direction: 'push' }],
+        },
+        notes: renderedNotes,
+        songTime: 0.35,
+        bpm: 120,
+        activeMidiKeys: new Set(),
+        detectedPitch: { nearestMidi: 72, noteName: 'C5', centsOff: 3, frequencyHz: 524, confidence: 0.92 },
+        gameSnapshot: {
+          isWaiting: true,
+          waitNotes: [renderedNotes[0]],
+          lastJudgment: null,
+          songTime: 0.35,
+        },
+        hitEffects: [{ laneIndices: [5], rowIndex: 1, color: '#ff6b2b', life: 0.6 }],
+      };
+
+      r2d.render(frame);
+      drawCalls.fillText.length = 0;
+      r3d.render(frame);
+
+      assert.ok(r3d.batch.vertexCount > 0);
+      assert.ok(r3d.additiveBatch.vertexCount > 0, 'additive sustain tails must emit to additiveBatch');
+
+      // Check 0.30 idle bottom bars present in opaque batch
+      let sawIdleGateBar = false;
+      for (let v = 0; v < r3d.batch.vertexCount; v += 1) {
+        const a = r3d.batch.data[v * 6 + 5];
+        if (Math.abs(a - 0.3) < 0.02) {
+          sawIdleGateBar = true;
+          break;
+        }
+      }
+      assert.equal(sawIdleGateBar, true, 'idle bottom concertina strike bars must render at 0.30 opacity');
+
+      // Check top Bellows HUD, Wait prompt, foreground L1/R10 labels, and hurdle badge
+      assert.ok(drawCalls.fillText.some(([t]) => String(t).includes('PUSH')));
+      assert.ok(drawCalls.fillText.some(([t]) => String(t) === '[AIR] Close'));
+      assert.ok(drawCalls.fillText.some(([t]) => String(t).startsWith('Detected: C5')));
+      assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'PUSH • R6 Home (C5)'));
+      assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'L1'));
+      assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'R10'));
+      assert.ok(drawCalls.fillText.some(([t]) => String(t) === '» R6'));
     }
 
     r3d.dispose();

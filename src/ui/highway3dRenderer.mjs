@@ -821,6 +821,74 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
           renderStringsBlock(note);
         }
       }
+    } else if (isConcertina) {
+      const groupNotes = new Map();
+      for (const n of visibleNotes) {
+        if (!n.chordGroupId) continue;
+        let arr = groupNotes.get(n.chordGroupId);
+        if (!arr) {
+          arr = [];
+          groupNotes.set(n.chordGroupId, arr);
+        }
+        arr.push(n);
+      }
+
+      const renderConcertinaNote = (note) => {
+        const zNear = (note.startTime - songTime) / this.lookaheadSec;
+        if (zNear < -0.06 || zNear > 1.06) return;
+        const zEnd = Math.min(1.06, Math.max(zNear + 0.045, (note.endTime - songTime) / this.lookaheadSec));
+        const isWaitingTarget = waitSet.has(note.id);
+        const baseAlpha =
+          note.status === 'miss' ? 0.32 : note.status === 'perfect' || note.status === 'good' ? 0.52 : 1;
+        const alpha = note.unscored ? baseAlpha * 0.8 : baseAlpha;
+
+        if (!note.unscored && note.chordGroupId) {
+          const siblings = groupNotes.get(note.chordGroupId) ?? [];
+          if (siblings.length > 1) {
+            this._emitConcertinaChordTieBar(siblings, {
+              zNear,
+              alpha,
+              laneSpans,
+              rackMetrics,
+              layout,
+              bgRgb,
+            });
+          }
+        }
+
+        this._emitConcertinaNoteHurdle(note, {
+          zNear,
+          zEnd,
+          alpha,
+          isWaitingTarget,
+          laneSpans,
+          rackMetrics,
+          layout,
+          bgRgb,
+          isDark,
+          hudLabels,
+        });
+      };
+
+      for (const note of visibleNotes) {
+        const zNear = (note.startTime - songTime) / this.lookaheadSec;
+        if (zNear > 0.012) renderConcertinaNote(note);
+      }
+
+      this._emitConcertinaBottomGate({
+        config,
+        laneSpans,
+        rackMetrics,
+        highlightedConcertinaRows,
+        layout,
+        bgRgb,
+        isDark,
+      });
+
+      for (const note of visibleNotes) {
+        const zNear = (note.startTime - songTime) / this.lookaheadSec;
+        if (zNear <= 0.012) renderConcertinaNote(note);
+      }
     } else {
       for (const note of visibleNotes) {
         const zNear = (note.startTime - songTime) / this.lookaheadSec;
@@ -980,6 +1048,29 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         }
         continue;
       }
+      if (isConcertina) {
+        const effRow = Math.max(0, Math.min(rowCount - 1, Number(eff.rowIndex ?? 1)));
+        const hCenter = rackMetrics.hForRowIndex(effRow);
+        const halfPulse = 4 + (1 - eff.life) * 4;
+        for (const laneIdx of eff.laneIndices ?? []) {
+          const span = laneSpans[laneIdx];
+          if (!span) continue;
+          const expandU = (1 - eff.life) * 0.015;
+          this._emitExtrudedPrism(
+            span.u0 - expandU,
+            span.u1 + expandU,
+            -0.005,
+            0.006,
+            Math.max(1, hCenter - halfPulse),
+            hCenter + halfPulse,
+            effRgb,
+            Math.max(0, eff.life * 0.85),
+            layout,
+            bgRgb,
+          );
+        }
+        continue;
+      }
       const targets = eff.openNote ? [5] : (eff.laneIndices ?? []);
       for (const laneIdx of targets) {
         const span = laneSpans[laneIdx];
@@ -1046,17 +1137,22 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
           pressed,
         });
       }
-    } else if (isStrings) {
-      // Low-profile finger lane receptor tabs tucked cleanly in front of the upright gate
+    } else if (isStrings || isConcertina) {
+      // Low-profile finger / column receptor tabs tucked cleanly in front of the upright gate
       for (const s of laneSpans) {
         const isLit = targetLaneSet.has(s.index) || activeLaneSet.has(s.index);
-        const recRgb =
-          targetLaneColors.get(s.index) ??
-          activeLaneColors.get(s.index) ??
-          (isDark ? [0.15, 0.22, 0.34] : [0.72, 0.78, 0.87]);
+        const idleRgb =
+          isConcertina && s.isReach
+            ? isDark
+              ? [0.1, 0.14, 0.24]
+              : [0.64, 0.7, 0.8]
+            : isDark
+              ? [0.15, 0.22, 0.34]
+              : [0.72, 0.78, 0.87];
+        const recRgb = targetLaneColors.get(s.index) ?? activeLaneColors.get(s.index) ?? idleRgb;
         this._emitExtrudedPrism(
-          s.u0 + 0.008,
-          s.u1 - 0.008,
+          s.u0 + 0.006,
+          s.u1 - 0.006,
           -0.022,
           -0.004,
           0,
