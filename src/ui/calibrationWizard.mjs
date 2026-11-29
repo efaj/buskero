@@ -107,6 +107,215 @@ function renderPianoTapBeatDots(ctx, session, activeBeat = -1) {
   els.calibrationTapBeats.replaceChildren(...dots);
 }
 
+function renderCalibrationStepStrip(ctx, session) {
+  const { els } = ctx;
+  const nodes = session.steps.map((step, idx) => {
+    const frag = els.calibrationStepPillTemplate.content.cloneNode(true);
+    const pill = frag.querySelector('.calibration-step-pill');
+    const icon = pill.querySelector('.step-pill-icon');
+    const label = pill.querySelector('[data-slot="label"]');
+    label.textContent = step.shortBadge || step.label;
+
+    let status = 'pending';
+    let symbol = '○';
+    if (step.kind === 'ambient') {
+      if (session.ambientResult) {
+        status = 'done';
+        symbol = '✓';
+      }
+    } else if (step.kind === 'note') {
+      const savedOffset = getCalibrationStepSavedOffset(session, step);
+      if (savedOffset !== null) {
+        status = Math.abs(savedOffset) > 35 ? 'detuned' : 'done';
+        symbol = Math.abs(savedOffset) > 35 ? '⚠' : '✓';
+      }
+    } else if (step.kind === 'midi_key') {
+      const done =
+        step.role === 'lowest' ? session.pianoResult.lowestMidi !== null : session.pianoResult.highestMidi !== null;
+      if (done) {
+        status = 'done';
+        symbol = '✓';
+      }
+    } else if (step.kind === 'tap_latency') {
+      if (session.pianoResult.tapDeltasMs.length >= 4) {
+        status = 'done';
+        symbol = '✓';
+      }
+    }
+
+    if (idx === session.activeIndex) {
+      pill.dataset.status = 'active';
+      icon.textContent = '●';
+      pill.setAttribute('aria-current', 'step');
+    } else {
+      pill.dataset.status = status;
+      icon.textContent = symbol;
+    }
+
+    pill.addEventListener('click', () => {
+      jumpCalibrationToStep(ctx, idx);
+    });
+    return pill;
+  });
+
+  els.calibrationStepStrip.replaceChildren(...nodes);
+}
+
+function renderCalibrationActiveStep(ctx, session) {
+  const { els } = ctx;
+  const step = session.steps[session.activeIndex];
+  if (!step) return;
+
+  const isMic = session.instrumentId !== 'piano';
+  els.calibrationStepCounter.textContent = `Step ${session.activeIndex + 1} of ${session.steps.length}`;
+  els.calibrationTargetTitle.textContent = step.label;
+  els.calibrationTargetHint.textContent = step.prompt;
+  els.calibrationHoldRow.hidden = step.kind === 'midi_key' || step.kind === 'tap_latency';
+  els.calibrationLiveRow.hidden = !isMic;
+  els.calibrationTapBeats.hidden = step.kind !== 'tap_latency';
+  els.calibrationPauseBtn.hidden = !isMic;
+  els.calibrationPauseBtn.textContent = session.paused ? '▶ Resume' : '⏸ Pause';
+
+  if (session.paused) {
+    els.calibrationStepModeBadge.textContent = 'Paused';
+    els.calibrationStepModeBadge.dataset.state = 'idle';
+  } else if (session.capturePhase === 'complete') {
+    els.calibrationStepModeBadge.textContent = 'Ready to Save';
+    els.calibrationStepModeBadge.dataset.state = 'active';
+  } else if (session.capturePhase === 'awaiting_release') {
+    els.calibrationStepModeBadge.textContent = 'Release briefly…';
+    els.calibrationStepModeBadge.dataset.state = 'active';
+  } else if (step.kind === 'tap_latency') {
+    els.calibrationStepModeBadge.textContent = 'Tap Beat';
+    els.calibrationStepModeBadge.dataset.state = 'active';
+  } else if (step.kind === 'midi_key') {
+    els.calibrationStepModeBadge.textContent = 'Press Key';
+    els.calibrationStepModeBadge.dataset.state = 'active';
+  } else {
+    els.calibrationStepModeBadge.textContent = step.kind === 'ambient' ? 'Keep Quiet…' : 'Listening…';
+    els.calibrationStepModeBadge.dataset.state = 'active';
+  }
+
+  els.calibrationHoldLabel.textContent = step.kind === 'ambient' ? 'Room Noise Sample' : 'Steady Note Hold';
+  els.calibrationProcessBtn.disabled = !hasAnyPendingSessionData(session);
+
+  renderCalibrationRowBar(ctx, session);
+  renderCalibrationStepStrip(ctx, session);
+}
+
+function advanceCalibrationToNextStep(ctx, session) {
+  const { els } = ctx;
+  const nextIdx = session.activeIndex + 1 < session.steps.length ? session.activeIndex + 1 : -1;
+  if (nextIdx >= 0) {
+    jumpCalibrationToStep(ctx, nextIdx);
+  } else {
+    session.capturePhase = 'complete';
+    els.calibrationHoldProgress.value = 100;
+    els.calibrationHoldPct.textContent = '100%';
+    els.calibrationStepFeedback.textContent =
+      '✓ All steps in this pass captured! Click "Process & Save Calibration" or switch rows to add more reeds.';
+    renderCalibrationActiveStep(ctx, session);
+  }
+}
+
+async function schedulePianoLatencyMetronome(ctx, session) {
+  const { els, state, synth } = ctx;
+  stopCalibrationTimers(session);
+  const step = session.steps[session.activeIndex];
+  if (step?.kind !== 'tap_latency') return;
+
+  await synth.ensureContext();
+  const audioCtx = synth.ctx;
+  const total = step.totalClicks ?? 8;
+  const countIn = step.countInClicks ?? 2;
+  const intervalMs = step.intervalMs ?? 600;
+  const intervalSec = intervalMs / 1000;
+  const firstClickAudioSec = audioCtx.currentTime + 0.35;
+  const nowPerf = performance.now();
+  const clickPerfTimes = [];
+
+  session.pianoResult.tapDeltasMs = [];
+  renderPianoTapBeatDots(ctx, session, -1);
+  els.calibrationStepFeedback.textContent = 'Listen to C1, C2 — then tap any key on beats 1–6!';
+
+  for (let i = 0; i < total; i += 1) {
+    const whenAudio = firstClickAudioSec + i * intervalSec;
+    const delayFromNowMs = (whenAudio - audioCtx.currentTime) * 1000;
+    const expectedPerfMs = nowPerf + delayFromNowMs;
+    clickPerfTimes.push(expectedPerfMs);
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(i < countIn ? 1150 : 840, whenAudio);
+    gain.gain.setValueAtTime(0.0001, whenAudio);
+    gain.gain.exponentialRampToValueAtTime(0.28, whenAudio + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, whenAudio + 0.07);
+    osc.connect(gain);
+    gain.connect(synth.masterGain);
+    osc.start(whenAudio);
+    osc.stop(whenAudio + 0.08);
+
+    const beatTimer = setTimeout(
+      () => {
+        if (state.calibrationSession !== session) return;
+        renderPianoTapBeatDots(ctx, session, i);
+      },
+      Math.max(0, Math.round(delayFromNowMs)),
+    );
+    session.timers.push(beatTimer);
+  }
+
+  session.tapClickSchedule = { clickPerfTimes, countIn };
+
+  const endTimer = setTimeout(
+    () => {
+      if (state.calibrationSession !== session) return;
+      renderPianoTapBeatDots(ctx, session, total);
+      const deltas = session.pianoResult.tapDeltasMs;
+      if (deltas.length >= 3) {
+        const ms = computePianoLatencyOffsetMs(deltas);
+        els.calibrationStepFeedback.textContent = `✓ Measured latency compensation: ${ms} ms (${deltas.length} taps). Click Process & Save Calibration!`;
+        session.capturePhase = 'complete';
+      } else {
+        els.calibrationStepFeedback.textContent = `Captured only ${deltas.length} tap(s) — click Redo Step to run the 6-beat tap check again.`;
+      }
+      renderCalibrationActiveStep(ctx, session);
+    },
+    Math.round((firstClickAudioSec - audioCtx.currentTime + total * intervalSec + 0.35) * 1000),
+  );
+  session.timers.push(endTimer);
+}
+
+function jumpCalibrationToStep(ctx, idx) {
+  const { els, state } = ctx;
+  const session = state.calibrationSession;
+  if (!session || idx < 0 || idx >= session.steps.length) return;
+  stopCalibrationTimers(session);
+  session.activeIndex = idx;
+  session.pcmChunks = [];
+  session.pcmSampleCount = 0;
+  session.quietReleaseMs = 0;
+  session.failedRetry = false;
+  session.capturePhase = 'holding';
+  els.calibrationHoldProgress.value = 0;
+  els.calibrationHoldPct.textContent = '0%';
+  els.calibrationStepFeedback.textContent = '';
+
+  const step = session.steps[idx];
+  const prevNote = session.noteResults.get(step.stepId);
+  if (prevNote?.accepted) {
+    const sign = prevNote.centsOff >= 0 ? '+' : '';
+    els.calibrationStepFeedback.textContent = `Previously captured in this session: ${sign}${prevNote.centsOff}¢ (play to overwrite, or Skip).`;
+  }
+
+  renderCalibrationActiveStep(ctx, session);
+
+  if (step.kind === 'tap_latency') {
+    schedulePianoLatencyMetronome(ctx, session).catch(() => {});
+  }
+}
+
 function teardownGuidedCalibrationSession(ctx) {
   const { calibrationScratch, mic, midiInput, state } = ctx;
   const session = state.calibrationSession;
