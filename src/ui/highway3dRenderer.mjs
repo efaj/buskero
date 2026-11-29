@@ -500,10 +500,16 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
 
     const stringCount = config.legend?.length ?? 4;
     const isStrings = config.id === 'strings';
-    const headerH = isStrings ? 56 : 54;
-    const footerH = config.id === 'piano' ? 124 : config.id === 'saxophone' ? 116 : 40;
+    const isConcertina = config.id === 'concertina';
+    const rowCount = config.rowCount ?? config.rows?.length ?? 3;
+    const headerH = isStrings || isConcertina ? 56 : 54;
+    const footerH = config.id === 'piano' ? 124 : config.id === 'saxophone' ? 116 : isConcertina ? 52 : 40;
     const layout = createDeckLayout({ width, height, headerH, footerH, fovDepth: 2.15 });
-    const rackMetrics = isStrings ? computeStringsRackMetrics(layout, stringCount) : null;
+    const rackMetrics = isStrings
+      ? computeStringsRackMetrics(layout, stringCount)
+      : isConcertina
+        ? computeConcertinaRackMetrics(layout, rowCount)
+        : null;
     const laneSpans = computeNormalizedLaneSpans(config);
     this.lastLayout = layout;
     this.lastLaneSpans = laneSpans;
@@ -516,6 +522,7 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     const activeLaneSet = new Set();
     const activeLaneColors = new Map();
     const activeStringIds = new Set();
+    const highlightedConcertinaRows = new Map();
     if (config.id === 'piano') {
       for (const s of laneSpans) {
         if (liveMidiSet.has(s.midi)) activeLaneSet.add(s.index);
@@ -525,6 +532,9 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         if (Math.abs(n.startTime - songTime) <= 0.45 && n.targetMidi === detectedPitch.nearestMidi) {
           const nRgb = hexToRgb(n.color);
           if (n.stringId) activeStringIds.add(n.stringId);
+          if (isConcertina && n.rowIndex != null && laneSpans[n.primaryLane]) {
+            highlightedConcertinaRows.set(`${laneSpans[n.primaryLane].hand}:${n.rowIndex}`, nRgb);
+          }
           for (const idx of n.laneIndices ?? []) {
             activeLaneSet.add(idx);
             activeLaneColors.set(idx, nRgb);
@@ -542,6 +552,9 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       const wnRgb = hexToRgb(wn.color);
       if (!waitPrimaryColor) waitPrimaryColor = wnRgb;
       if (wn.stringId) targetStringIds.add(wn.stringId);
+      if (isConcertina && wn.rowIndex != null && laneSpans[wn.primaryLane]) {
+        highlightedConcertinaRows.set(`${laneSpans[wn.primaryLane].hand}:${wn.rowIndex}`, wnRgb);
+      }
       for (const idx of wn.laneIndices ?? []) {
         targetLaneSet.add(idx);
         targetLaneColors.set(idx, wnRgb);
@@ -562,10 +575,40 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     const highlightedStringIds = new Set([...targetStringIds, ...activeStringIds]);
     if (imminentStringId) highlightedStringIds.add(imminentStringId);
 
+    let activeDirection = gameSnapshot?.waitNotes?.[0]?.direction ?? null;
+    if (isConcertina && !activeDirection) {
+      for (let i = 0; i < notes.length; i += 1) {
+        const n = notes[i];
+        if (n.unscored) continue;
+        if (n.endTime < songTime - 0.08) continue;
+        if (n.startTime > songTime + 0.65) break;
+        activeDirection = n.direction ?? null;
+        if (n.rowIndex != null && laneSpans[n.primaryLane] && n.startTime <= songTime + 0.5) {
+          const handKey = `${laneSpans[n.primaryLane].hand}:${n.rowIndex}`;
+          if (!highlightedConcertinaRows.has(handKey)) {
+            highlightedConcertinaRows.set(handKey, hexToRgb(n.color));
+          }
+        }
+        break;
+      }
+    } else if (isConcertina) {
+      for (const n of notes) {
+        if (n.status !== 'pending' || n.startTime < songTime - 0.08) continue;
+        if (n.startTime > songTime + 0.5) break;
+        if (n.rowIndex != null && laneSpans[n.primaryLane]) {
+          const handKey = `${laneSpans[n.primaryLane].hand}:${n.rowIndex}`;
+          if (!highlightedConcertinaRows.has(handKey)) {
+            highlightedConcertinaRows.set(handKey, hexToRgb(n.color));
+          }
+        }
+      }
+    }
+
     this.batch.reset();
+    this.additiveBatch.reset();
 
     // 1. Horizon atmosphere glow & receding deck surface
-    const deckNearZ = isStrings ? -0.025 : -0.02;
+    const deckNearZ = isStrings || isConcertina ? -0.025 : -0.02;
     const deckBaseRgb = isDark ? [0.06, 0.095, 0.175] : [0.88, 0.91, 0.96];
     this._emitDeckQuad(
       -0.04,
@@ -594,17 +637,22 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     for (let i = 0; i < laneSpans.length; i += 1) {
       const s = laneSpans[i];
       if (config.id === 'piano' && s.isAccidental) continue;
-      const laneRgb = s.isAccidental
-        ? isDark
-          ? [0.11, 0.14, 0.24]
-          : [0.86, 0.89, 0.98]
-        : i % 2 === 0
+      const laneRgb =
+        isConcertina && (s.isReach || s.isAccidental)
           ? isDark
-            ? [0.07, 0.11, 0.2]
-            : [0.97, 0.98, 1.0]
-          : isDark
-            ? [0.085, 0.13, 0.23]
-            : [0.93, 0.95, 0.98];
+            ? [0.042, 0.065, 0.125]
+            : [0.81, 0.85, 0.92]
+          : s.isAccidental
+            ? isDark
+              ? [0.11, 0.14, 0.24]
+              : [0.86, 0.89, 0.98]
+            : i % 2 === 0
+              ? isDark
+                ? [0.07, 0.11, 0.2]
+                : [0.97, 0.98, 1.0]
+              : isDark
+                ? [0.085, 0.13, 0.23]
+                : [0.93, 0.95, 0.98];
 
       this._emitDeckQuad(s.u0, s.u1, laneNearZ, 1.0, 0.4, laneRgb, 1, layout, bgRgb);
 
@@ -624,6 +672,50 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       if (activeLaneSet.has(s.index) || targetLaneSet.has(s.index)) {
         const beamRgb = targetLaneColors.get(s.index) ?? activeLaneColors.get(s.index) ?? hexToRgb(s.color);
         this._emitDeckQuad(s.u0 + 0.004, s.u1 - 0.004, laneNearZ, 0.88, 0.8, beamRgb, 0.24, layout, bgRgb);
+      }
+    }
+
+    const hudLabels = [];
+
+    // Concertina dark Center Bellows Channel + floor bellows zones & [AIR] cues
+    if (isConcertina && laneSpans.length >= 10) {
+      const chU0 = laneSpans[4].u1;
+      const chU1 = laneSpans[5].u0;
+      const chCenterU = (chU0 + chU1) * 0.5;
+      const channelRgb = isDark ? [0.022, 0.035, 0.072] : [0.76, 0.81, 0.89];
+      this._emitDeckQuad(chU0, chU1, laneNearZ, 1.0, -0.35, channelRgb, 1, layout, bgRgb);
+      this._emitDeckQuad(chU0, chU0 + 0.004, laneNearZ, 1.0, 1.2, sideTrimRgb, 0.95, layout, bgRgb);
+      this._emitDeckQuad(chU1 - 0.004, chU1, laneNearZ, 1.0, 1.2, sideTrimRgb, 0.95, layout, bgRgb);
+
+      for (const zone of config.bellowsZones ?? []) {
+        const z0 = Math.max(0, (zone.startTime - songTime) / this.lookaheadSec);
+        const z1 = Math.min(1, (zone.endTime - songTime) / this.lookaheadSec);
+        if (z1 <= 0 || z0 >= 1 || z1 <= z0) continue;
+        const zoneRgb = hexToRgb(zone.direction === 'pull' ? '#00b4ff' : '#ff6b2b');
+        this._emitDeckQuad(0, chU0, z0, z1, 0.55, zoneRgb, 0.11, layout, bgRgb);
+        this._emitDeckQuad(chU1, 1, z0, z1, 0.55, zoneRgb, 0.11, layout, bgRgb);
+        this._emitDeckQuad(chU0 + 0.004, chU1 - 0.004, z0, z1, 0.2, zoneRgb, 0.24, layout, bgRgb);
+
+        const stepZ = 0.22;
+        for (let zChev = Math.max(0.06, z0 + 0.06); zChev <= Math.min(0.95, z1 - 0.02); zChev += stepZ) {
+          hudLabels.push({
+            kind: 'concertina-chevron',
+            direction: zone.direction,
+            center: projectDeckPoint(chCenterU, zChev, 1.2, layout),
+          });
+        }
+      }
+
+      for (const cue of config.airCues ?? []) {
+        const zCue = (cue.timeSec - songTime) / this.lookaheadSec;
+        if (zCue < -0.015 || zCue > 1.02) continue;
+        const airRgb = [0.96, 0.62, 0.04];
+        this._emitDeckQuad(0, 1, Math.max(0, zCue), Math.min(1.02, zCue + 0.016), 1.8, airRgb, 0.85, layout, bgRgb);
+        hudLabels.push({
+          kind: 'concertina-air',
+          cue,
+          center: projectDeckPoint(chCenterU, Math.max(0.01, zCue + 0.008), 8, layout),
+        });
       }
     }
 
@@ -663,13 +755,13 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       this._emitDeckQuad(0, 1, z, z + (isMeasure ? 0.011 : 0.005), 1, fretRgb, isMeasure ? 0.55 : 0.24, layout, bgRgb);
     }
 
-    // 4. Strike line bar at z = 0 (for Sax/Piano; Strings renders its upright bottom string gate in painter's order below)
+    // 4. Strike line bar at z = 0 (Sax/Piano; Strings & Concertina render upright bottom gates below)
     const strikeRgb = gameSnapshot?.isWaiting && waitPrimaryColor ? waitPrimaryColor : railRgb;
-    if (!isStrings) {
+    if (!isStrings && !isConcertina) {
       this._emitExtrudedPrism(0, 1, -0.014, 0.014, 0, 4.5, strikeRgb, 0.95, layout, bgRgb);
     }
 
-    // 5. Sort visible notes far-to-near (painter's order) and emit 3D sustains + extruded gems / upright string blocks
+    // 5. Sort visible notes far-to-near (painter's order) and emit 3D sustains + extruded gems / upright hurdles
     const maxVisibleTime = songTime + this.lookaheadSec + 0.25;
     const minVisibleTime = songTime - 0.35;
     const visibleNotes = [];
@@ -679,9 +771,8 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       if (note.startTime > maxVisibleTime) break;
       visibleNotes.push(note);
     }
-    visibleNotes.sort((a, b) => b.startTime - a.startTime);
+    visibleNotes.sort((a, b) => b.startTime - a.startTime || (a.unscored ? -1 : 1));
 
-    const hudLabels = [];
     if (isStrings) {
       const renderStringsBlock = (note) => {
         const zNear = (note.startTime - songTime) / this.lookaheadSec;
@@ -1024,9 +1115,24 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       gl.enableVertexAttribArray(this.colorLoc);
       gl.vertexAttribPointer(this.colorLoc, 4, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
       gl.drawArrays(gl.TRIANGLES, 0, this.batch.vertexCount);
+
+      if (this.additiveBatch.vertexCount > 0) {
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE ?? 1);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          this.additiveBatch.data.subarray(0, this.additiveBatch.vertexCount * this.additiveBatch.floatsPerVertex),
+          gl.DYNAMIC_DRAW,
+        );
+        gl.drawArrays(gl.TRIANGLES, 0, this.additiveBatch.vertexCount);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
     }
 
-    // 9. Crisp 2D HUD Overlay (Strings badges, note/finger labels, headers, Intonation Gauge)
+    const upcomingAirCue = isConcertina
+      ? ((config.airCues ?? []).find((cue) => cue.timeSec >= songTime - 0.1 && cue.timeSec <= songTime + 2.6) ?? null)
+      : null;
+
+    // 9. Crisp 2D HUD Overlay (Strings/Concertina badges, headers, gauges)
     this._renderHudOverlay(this.hudCtx, {
       width,
       height,
@@ -1034,6 +1140,9 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       layout,
       rackMetrics,
       highlightedStringIds,
+      highlightedConcertinaRows,
+      activeDirection,
+      upcomingAirCue,
       laneSpans,
       config,
       hudLabels,
