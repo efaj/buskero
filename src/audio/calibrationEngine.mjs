@@ -362,6 +362,181 @@ function extractNormalizedHarmonics(win, sampleRate, f0) {
   return amps.map((v) => v / maxVal);
 }
 
+export function analyzeRecordedNoteBuffer(samples, sampleRate, expectedMidi, options = {}) {
+  const maxAbsCents = Math.max(40, Math.min(130, Number(options.maxAbsCents ?? 90) || 90));
+  const rmsFloor = Math.max(0.004, Number(options.rmsFloor ?? 0.008) || 0.008);
+
+  if (!samples || samples.length < 1024 || !sampleRate) {
+    return {
+      accepted: false,
+      reason: 'unsteady_or_quiet',
+      validFrames: 0,
+      clipped: false,
+      clippedRatio: 0,
+      peakAbs: 0,
+      rms: 0,
+    };
+  }
+
+  let peakAbs = 0;
+  let sumSq = 0;
+  let clippedSamples = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    const a = Math.abs(s);
+    if (a > peakAbs) peakAbs = a;
+    if (a >= 0.99) clippedSamples += 1;
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / samples.length);
+  const clippedRatio = clippedSamples / samples.length;
+  const clipped = clippedRatio > 0.01;
+
+  const winLen = 4096;
+  const hop = 1024;
+  const windows = [];
+  if (samples.length < winLen) {
+    const padded = new Float32Array(winLen);
+    padded.set(samples);
+    windows.push(padded);
+  } else {
+    for (let start = 0; start + winLen <= samples.length; start += hop) {
+      windows.push(samples.subarray(start, start + winLen));
+    }
+  }
+
+  const allHeardMidis = [];
+  const matchingFrames = [];
+
+  for (const win of windows) {
+    let winSq = 0;
+    let winClip = 0;
+    for (let i = 0; i < win.length; i += 1) {
+      const v = win[i];
+      winSq += v * v;
+      if (Math.abs(v) >= 0.99) winClip += 1;
+    }
+    const winRms = Math.sqrt(winSq / win.length);
+    if (winRms < rmsFloor) continue;
+    const winClippedRatio = winClip / win.length;
+
+    const yin = detectPitchYIN(win, sampleRate, { rmsThreshold: rmsFloor, tuningOffsetCents: 0 });
+    let frameMidiFloat = yin ? yin.rawMidiFloat : null;
+
+    // If YIN octave-jumped to 2*f0 (+12st) or 3*f0 (+19st) on a bright reed, check true fundamental in FFT
+    if (
+      frameMidiFloat === null ||
+      Math.abs(frameMidiFloat - expectedMidi - 12) <= 0.95 ||
+      Math.abs(frameMidiFloat - expectedMidi - 19) <= 0.95
+    ) {
+      const spectralMidi = measureSpectralF0NearExpected(win, sampleRate, expectedMidi);
+      if (spectralMidi !== null) {
+        frameMidiFloat = spectralMidi;
+      }
+    }
+    if (frameMidiFloat === null) continue;
+
+    allHeardMidis.push(frameMidiFloat);
+    if (Math.abs(frameMidiFloat - expectedMidi) <= (maxAbsCents + 25) / 100) {
+      matchingFrames.push({
+        win,
+        winClipped: winClippedRatio > 0.005,
+        midiFloat: frameMidiFloat,
+      });
+    }
+  }
+
+  const sortedHeard = [...allHeardMidis].sort((a, b) => a - b);
+  const heardMidiFloat = sortedHeard.length > 0 ? computeMedian(sortedHeard) : null;
+  const heardMidi = heardMidiFloat !== null ? Math.round(heardMidiFloat) : null;
+  const heardNoteName = heardMidi !== null ? midiToNoteName(heardMidi) : null;
+
+  if (matchingFrames.length < 3) {
+    if (heardMidiFloat !== null && Math.abs(heardMidiFloat - expectedMidi) > maxAbsCents / 100) {
+      return {
+        accepted: false,
+        reason: 'wrong_note',
+        heardMidi,
+        heardNoteName,
+        centsOff: Math.round((heardMidiFloat - expectedMidi) * 100),
+        validFrames: matchingFrames.length,
+        clipped,
+        clippedRatio,
+        peakAbs,
+        rms,
+      };
+    }
+    return {
+      accepted: false,
+      reason: 'unsteady_or_quiet',
+      validFrames: matchingFrames.length,
+      clipped,
+      clippedRatio,
+      peakAbs,
+      rms,
+    };
+  }
+
+  // Discard outer 20% (attack/release chirp) before computing center pitch
+  const sortedMatchMidis = matchingFrames.map((f) => f.midiFloat).sort((a, b) => a - b);
+  const trimCount = sortedMatchMidis.length >= 5 ? Math.floor(sortedMatchMidis.length * 0.1) : 0;
+  const trimmedMidis = sortedMatchMidis.slice(trimCount, sortedMatchMidis.length - trimCount);
+  const measuredMidiFloat = computeMedian(trimmedMidis);
+  const centsOff = Math.round((measuredMidiFloat - expectedMidi) * 100);
+
+  if (Math.abs(centsOff) > maxAbsCents) {
+    return {
+      accepted: false,
+      reason: 'wrong_note',
+      heardMidi,
+      heardNoteName,
+      centsOff,
+      validFrames: matchingFrames.length,
+      clipped,
+      clippedRatio,
+      peakAbs,
+      rms,
+    };
+  }
+
+  const measuredF0 = 440 * 2 ** ((measuredMidiFloat - 69) / 12);
+  const harmonicVectors = [];
+  for (const frame of matchingFrames) {
+    if (frame.winClipped) continue;
+    harmonicVectors.push(extractNormalizedHarmonics(frame.win, sampleRate, measuredF0));
+    if (harmonicVectors.length >= 8) break;
+  }
+
+  let harmonicProfile = null;
+  if (harmonicVectors.length > 0) {
+    harmonicProfile = new Array(8).fill(0);
+    for (const vec of harmonicVectors) {
+      for (let h = 0; h < 8; h += 1) harmonicProfile[h] += vec[h];
+    }
+    for (let h = 0; h < 8; h += 1) {
+      harmonicProfile[h] = Number((harmonicProfile[h] / harmonicVectors.length).toFixed(3));
+    }
+  }
+
+  const spreadCents =
+    trimmedMidis.length > 1 ? Math.round((trimmedMidis[trimmedMidis.length - 1] - trimmedMidis[0]) * 100) : 0;
+
+  return {
+    accepted: true,
+    expectedMidi,
+    measuredMidiFloat,
+    centsOff,
+    jitterCents: spreadCents,
+    detunedWarning: Math.abs(centsOff) > 35,
+    validFrames: matchingFrames.length,
+    clipped,
+    clippedRatio,
+    peakAbs,
+    rms,
+    harmonicProfile,
+  };
+}
+
 export function buildPiecewiseMidiOffsets(anchors) {
   if (!anchors || anchors.length === 0) return {};
   const sorted = [...anchors].sort((a, b) => a.midi - b.midi);
