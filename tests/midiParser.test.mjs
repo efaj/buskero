@@ -107,11 +107,15 @@ test('parseMidiBuffer decodes MIDI running status bytes cleanly', () => {
   assert.ok(Math.abs(parsed.tracks[0].notes[1].startTime - 0.5) < 0.005);
 });
 
-test('all 5 built-in SAMPLE_SONGS parse cleanly with playable lead notes', () => {
-  assert.equal(SAMPLE_SONGS.length, 5);
+test('all 6 built-in SAMPLE_SONGS parse cleanly with playable lead notes', () => {
+  assert.equal(SAMPLE_SONGS.length, 6);
   for (const song of SAMPLE_SONGS) {
     assert.ok(song.bytes instanceof Uint8Array);
     assert.ok(song.parsed.tracks.length >= 2, `${song.id} should have >= 2 tracks`);
     assert.ok(song.parsed.tracks[0].notes.length >= 16, `${song.id} should have playable notes`);
   }
+  const wellerman = SAMPLE_SONGS.find((s) => s.id === 'wellerman-shanty');
+  assert.ok(wellerman);
+  assert.equal(wellerman.parsed.tracks.length, 2);
+  assert.ok(wellerman.parsed.tracks[0].minMidi > wellerman.parsed.tracks[1].minMidi);
 });
