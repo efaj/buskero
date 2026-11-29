@@ -1,20 +1,19 @@
 import { MidiInputController } from './audio/midiInput.mjs';
+import { buildEffectiveMidiOffsets, getCalibrationPresetKey } from './audio/pitchCalibration.mjs';
 import { MicrophoneInputController } from './audio/pitchDetector.mjs';
 import { SynthEngine } from './audio/synthEngine.mjs';
 import { GameEngine } from './game/gameEngine.mjs';
-import {
-  autoFitConcertinaOctave,
-  classifyConcertinaCalibrationNote,
-  getConcertinaPreset,
-} from './instruments/concertinaLayout.mjs';
+import { autoFitConcertinaOctave, recommendSplitTracks } from './instruments/concertinaLayout.mjs';
 import { mapTrackNotesToHighway } from './instruments/index.mjs';
-import { autoFitSaxOctave, classifySaxCalibrationNote, midiToSaxNoteName } from './instruments/saxophone.mjs';
+import { autoFitSaxOctave, midiToSaxNoteName } from './instruments/saxophone.mjs';
 import { STRINGS_PRESETS } from './instruments/strings.mjs';
 import { midiToNoteName, parseMidiBuffer, recommendLeadTrack } from './midi/midiParser.mjs';
 import { SAMPLE_SONGS } from './midi/sampleSongs.mjs';
+import { createCalibrationScratchStore } from './storage/calibrationScratchStore.mjs';
 import { createLocalStore, normalizeFolderPath } from './storage/localStore.mjs';
 import { createSongLibraryStore } from './storage/songLibraryStore.mjs';
 import { createHighwayViewSwitcher } from './ui/baseHighwayRenderer.mjs';
+import { createCalibrationWizard } from './ui/calibrationWizard.mjs';
 import { detect3DCapability, FrameBudgetMonitor } from './ui/gpuCapability.mjs';
 import { Highway3DRenderer } from './ui/highway3dRenderer.mjs';
 import { Highway2DRenderer } from './ui/highwayRenderer.mjs';
@@ -22,6 +21,7 @@ import { buildSongTree } from './ui/songTreeModel.mjs';
 
 const localStore = createLocalStore();
 const songLibrary = createSongLibraryStore();
+const calibrationScratch = createCalibrationScratchStore();
 const savedPrefs = localStore.loadPreferences();
 const gpuCapability = detect3DCapability();
 const frameBudgetMonitor = new FrameBudgetMonitor({ maxFrameMs: 45, windowSize: 90 });
@@ -54,6 +54,9 @@ const state = {
   currentSongTitle: '',
   parsedMidi: null,
   leadTrackIndex: 0,
+  trackRoutingMode: 'single', // 'single' | 'split_tracks'
+  lowerTrackIndex: null,
+  upperTrackIndex: null,
   octaveShift: 0,
   semitoneTranspose: 0,
   backingNotes: [],
@@ -81,8 +84,8 @@ const state = {
   lastSimTime: 0,
   latestPitch: null,
   latestRms: 0,
-  saxCalibrating: false,
-  concertinaCalibrating: false,
+  activeCalibrationProfile: null,
+  calibrationSession: null,
 };
 
 const els = {
@@ -108,10 +111,16 @@ const els = {
   songFolderSelect: document.getElementById('song-folder-select'),
   deleteCustomSongBtn: document.getElementById('delete-custom-song-btn'),
   tracksDetails: document.getElementById('tracks-details'),
-  leadTrackSelect: document.getElementById('lead-track-select'),
+  tracksSummary: document.getElementById('tracks-summary'),
+  trackRoutingFieldset: document.getElementById('track-routing-fieldset'),
+  trackRoutingLegend: document.getElementById('track-routing-legend'),
+  trackRoutingModeRadios: document.querySelectorAll('input[name="track-routing-mode"]'),
+  routingSingleLabel: document.getElementById('routing-single-label'),
+  routingSplitLabel: document.getElementById('routing-split-label'),
+  trackRoutingList: document.getElementById('track-routing-list'),
+  trackRoutingRowTemplate: document.getElementById('track-routing-row-template'),
   octaveShiftSelect: document.getElementById('octave-shift-select'),
   semitoneTransposeSelect: document.getElementById('semitone-transpose-select'),
-  trackListPreview: document.getElementById('track-list-preview'),
   tempoSlider: document.getElementById('tempo-slider'),
   tempoOutput: document.getElementById('tempo-output'),
   pauseTempoSlider: document.getElementById('pause-tempo-slider'),
@@ -127,10 +136,14 @@ const els = {
   stringsPresetSelect: document.getElementById('strings-preset-select'),
   stringsLegendGrid: document.getElementById('strings-legend-grid'),
   stringsFourthCheckbox: document.getElementById('strings-fourth-finger'),
+  stringsCalibrateBtn: document.getElementById('strings-calibrate-btn'),
+  stringsResetCalBtn: document.getElementById('strings-reset-cal-btn'),
+  stringsCalibrateStatus: document.getElementById('strings-calibrate-status'),
   saxOptions: document.getElementById('sax-options'),
   saxTranspositionSelect: document.getElementById('sax-transposition'),
   saxAutofitBtn: document.getElementById('sax-autofit-btn'),
   saxCalibrateBtn: document.getElementById('sax-calibrate-btn'),
+  saxResetCalBtn: document.getElementById('sax-reset-cal-btn'),
   saxCalibrateStatus: document.getElementById('sax-calibrate-status'),
   concertinaOptions: document.getElementById('concertina-options'),
   concertinaPresetSelect: document.getElementById('concertina-preset-select'),
@@ -138,12 +151,17 @@ const els = {
   concertinaPolyphonySelect: document.getElementById('concertina-polyphony-select'),
   concertinaAutofitBtn: document.getElementById('concertina-autofit-btn'),
   concertinaCalibrateBtn: document.getElementById('concertina-calibrate-btn'),
+  concertinaResetCalBtn: document.getElementById('concertina-reset-cal-btn'),
   concertinaCalibrateStatus: document.getElementById('concertina-calibrate-status'),
   concertinaClarityRow: document.getElementById('concertina-clarity-row'),
   concertinaClaritySlider: document.getElementById('concertina-clarity-slider'),
   concertinaClarityOutput: document.getElementById('concertina-clarity-output'),
   pianoOptions: document.getElementById('piano-options'),
   midiDeviceSummary: document.getElementById('midi-device-summary'),
+  pianoCalibrateBtn: document.getElementById('piano-calibrate-btn'),
+  pianoResetCalBtn: document.getElementById('piano-reset-cal-btn'),
+  pianoCalibrateStatus: document.getElementById('piano-calibrate-status'),
+  openGuidedCalibrationBtn: document.getElementById('open-guided-calibration-btn'),
   micToggleBtn: document.getElementById('mic-toggle-btn'),
   midiConnectBtn: document.getElementById('midi-connect-btn'),
   inputStatusPill: document.getElementById('input-status-pill'),
@@ -195,6 +213,37 @@ const els = {
   legalStorageSummary: document.getElementById('legal-storage-summary'),
   clearSongsBtn: document.getElementById('clear-songs-btn'),
   clearAllDataBtn: document.getElementById('clear-all-data-btn'),
+  calibrationDialog: document.getElementById('calibration-dialog'),
+  calibrationDialogSubtitle: document.getElementById('calibration-dialog-subtitle'),
+  calibrationRowBar: document.getElementById('calibration-row-bar'),
+  calibrationStepStrip: document.getElementById('calibration-step-strip'),
+  calibrationStageCard: document.getElementById('calibration-stage-card'),
+  calibrationStepCounter: document.getElementById('calibration-step-counter'),
+  calibrationStepModeBadge: document.getElementById('calibration-step-mode-badge'),
+  calibrationTargetTitle: document.getElementById('calibration-target-title'),
+  calibrationTargetHint: document.getElementById('calibration-target-hint'),
+  calibrationHoldRow: document.getElementById('calibration-hold-row'),
+  calibrationHoldLabel: document.getElementById('calibration-hold-label'),
+  calibrationHoldPct: document.getElementById('calibration-hold-pct'),
+  calibrationHoldProgress: document.getElementById('calibration-hold-progress'),
+  calibrationTapBeats: document.getElementById('calibration-tap-beats'),
+  calibrationLiveRow: document.getElementById('calibration-live-row'),
+  calibrationLiveReadout: document.getElementById('calibration-live-readout'),
+  calibrationLiveLevelMeter: document.getElementById('calibration-live-level-meter'),
+  calibrationClippingBanner: document.getElementById('calibration-clipping-banner'),
+  calibrationStepFeedback: document.getElementById('calibration-step-feedback'),
+  calibrationRedoBtn: document.getElementById('calibration-redo-btn'),
+  calibrationSkipBtn: document.getElementById('calibration-skip-btn'),
+  calibrationPauseBtn: document.getElementById('calibration-pause-btn'),
+  calibrationSummaryCard: document.getElementById('calibration-summary-card'),
+  calibrationScratchBadge: document.getElementById('calibration-scratch-badge'),
+  calibrationSummaryStats: document.getElementById('calibration-summary-stats'),
+  calibrationDetunedWrap: document.getElementById('calibration-detuned-wrap'),
+  calibrationDetunedList: document.getElementById('calibration-detuned-list'),
+  calibrationResetPresetBtn: document.getElementById('calibration-reset-preset-btn'),
+  calibrationProcessBtn: document.getElementById('calibration-process-btn'),
+  calibrationStepPillTemplate: document.getElementById('calibration-step-pill-template'),
+  calibrationDetunedItemTemplate: document.getElementById('calibration-detuned-item-template'),
 };
 
 const mic = new MicrophoneInputController();
@@ -240,6 +289,29 @@ state.activeViewMode = viewSwitcher.activeMode;
 
 function isMicInstrument(instrumentId) {
   return instrumentId === 'strings' || instrumentId === 'saxophone' || instrumentId === 'concertina';
+}
+
+function isPolyphonicMicActive(instrumentId = state.instrumentId, polyphonyMode = state.concertinaPolyphonyMode) {
+  return instrumentId === 'concertina' && polyphonyMode === 'polyphonic_experimental';
+}
+
+function supportsSplitTrackRouting(instrumentId = state.instrumentId) {
+  return instrumentId === 'concertina' || instrumentId === 'piano';
+}
+
+function isEffectiveSplitRouting(instrumentId = state.instrumentId) {
+  return (
+    supportsSplitTrackRouting(instrumentId) &&
+    state.trackRoutingMode === 'split_tracks' &&
+    (state.lowerTrackIndex !== null || state.upperTrackIndex !== null)
+  );
+}
+
+function computeCurrentScoreTrackKey() {
+  if (!isEffectiveSplitRouting()) return null;
+  const lo = state.lowerTrackIndex ?? 'x';
+  const hi = state.upperTrackIndex ?? 'x';
+  return `s${lo}-${hi}`;
 }
 
 function formatSeconds(sec) {
@@ -305,12 +377,95 @@ function syncInstrumentPanels() {
   }
 }
 
-function syncConcertinaCalibrationLabel() {
-  const preset = getConcertinaPreset(state.concertinaPreset);
-  const ref = preset.calibrationRef;
-  if (!state.concertinaCalibrating) {
-    els.concertinaCalibrateBtn.textContent = `Calibrate Concertina (${ref.buttonLabel} — ${ref.noteName})`;
-    els.concertinaCalibrateStatus.textContent = `Play a steady ${ref.buttonLabel} (${ref.noteName}) on your acoustic concertina to calibrate reed tuning offset (A=440–445+ Hz).`;
+function getCurrentCalibrationPresetKey(instrumentId = state.instrumentId) {
+  return getCalibrationPresetKey(instrumentId, {
+    stringsPreset: state.stringsPreset,
+    saxTransposition: state.saxTransposition,
+    concertinaPreset: state.concertinaPreset,
+  });
+}
+
+function syncActiveCalibrationProfile() {
+  const presetKey = getCurrentCalibrationPresetKey();
+  const profile = localStore.getCalibrationProfile(presetKey);
+  state.activeCalibrationProfile = profile;
+  game.setCalibrationProfile(profile);
+
+  if (isMicInstrument(state.instrumentId)) {
+    const offsets = buildEffectiveMidiOffsets(profile, state.tuningOffsetCents);
+    mic.setCalibration({
+      calibrationOffsets: offsets,
+      harmonicWeights: profile?.harmonicWeights ?? null,
+    });
+  } else {
+    mic.setCalibration({
+      calibrationOffsets: null,
+      harmonicWeights: null,
+    });
+  }
+
+  // Update per-instrument calibration status summaries and Reset button visibility
+  const strProfile = localStore.getCalibrationProfile(
+    getCalibrationPresetKey('strings', { stringsPreset: state.stringsPreset }),
+  );
+  els.stringsResetCalBtn.hidden = !strProfile;
+  if (strProfile) {
+    const strCount = Object.keys(strProfile.stringOffsetsCents ?? {}).length;
+    const sign = strProfile.globalOffsetCents > 0 ? '+' : '';
+    const detuned = strProfile.detunedNotes?.length ?? 0;
+    const warnSuffix = detuned > 0 ? ` · ⚠ ${detuned} slipped peg(s)` : '';
+    els.stringsCalibrateStatus.textContent = `Calibrated ${strCount} string(s) (median ${sign}${strProfile.globalOffsetCents}¢${warnSuffix}).`;
+  } else {
+    els.stringsCalibrateStatus.textContent =
+      'Step through each open string to calibrate peg intonation curve & ambient mic gate.';
+  }
+
+  const saxProfile = localStore.getCalibrationProfile(
+    getCalibrationPresetKey('saxophone', { saxTransposition: state.saxTransposition }),
+  );
+  els.saxResetCalBtn.hidden = !saxProfile;
+  if (saxProfile) {
+    const sign = saxProfile.globalOffsetCents > 0 ? '+' : '';
+    els.saxCalibrateStatus.textContent = `Calibrated 5-note bore curve (${sign}${saxProfile.globalOffsetCents}¢ median · per-register compensation active).`;
+  } else {
+    els.saxCalibrateStatus.textContent =
+      '5-note guided sweep auto-detects horn key (L1 B4) and calibrates low-to-high bore tuning.';
+  }
+
+  const concProfile = localStore.getCalibrationProfile(
+    getCalibrationPresetKey('concertina', { concertinaPreset: state.concertinaPreset }),
+  );
+  els.concertinaResetCalBtn.hidden = !concProfile;
+  if (concProfile) {
+    const reedCount = Object.keys(concProfile.reedOffsetsCents ?? {}).length;
+    const sign = concProfile.globalOffsetCents > 0 ? '+' : '';
+    const detunedCount = concProfile.detunedNotes?.length ?? 0;
+    const detunedNote = detunedCount > 0 ? ` · ${detunedCount} detuned reed(s) compensated` : '';
+    els.concertinaCalibrateStatus.textContent = `Calibrated ${reedCount} reed(s) (median ${sign}${concProfile.globalOffsetCents}¢${detunedNote}).`;
+  } else {
+    els.concertinaCalibrateStatus.textContent =
+      'Guided per-reed sweep calibrates Home Row Push & Pull reeds individually (plus optional Inner/Outer rows).';
+  }
+
+  const pianoProfile = localStore.getCalibrationProfile('piano:default');
+  els.pianoResetCalBtn.hidden = !pianoProfile;
+  if (pianoProfile) {
+    const parts = [];
+    if (pianoProfile.pianoRange) {
+      parts.push(
+        `Range ${midiToNoteName(pianoProfile.pianoRange.minKey)}–${midiToNoteName(pianoProfile.pianoRange.maxKey)}`,
+      );
+    }
+    if (pianoProfile.latencyOffsetMs !== null && pianoProfile.latencyOffsetMs !== undefined) {
+      parts.push(`Latency ${pianoProfile.latencyOffsetMs} ms`);
+    }
+    els.pianoCalibrateStatus.textContent =
+      parts.length > 0
+        ? `Calibrated: ${parts.join(' · ')}.`
+        : 'Frame your physical keyboard span (Lowest–Highest MIDI key) and tap-calibrate audio latency.';
+  } else {
+    els.pianoCalibrateStatus.textContent =
+      'Frame your physical keyboard span (Lowest–Highest MIDI key) and tap-calibrate audio latency.';
   }
 }
 
@@ -335,6 +490,7 @@ function syncMicProfileForInstrument(instrumentId = state.instrumentId) {
   els.concertinaClarityRow.hidden = instrumentId !== 'concertina';
   if (!isMic) {
     els.calibrationSummary.textContent = 'Audio Latency Calibration';
+    syncActiveCalibrationProfile();
     return;
   }
 
@@ -362,10 +518,17 @@ function syncMicProfileForInstrument(instrumentId = state.instrumentId) {
   els.roomFilterCheckbox.checked = state.roomFilterEnabled;
   updateRangeProgressFallback(els.gateSlider);
   updateRangeProgressFallback(els.tuningOffsetSlider);
+  const presetKey = getCurrentCalibrationPresetKey(instrumentId);
+  const calibrationProfile = localStore.getCalibrationProfile(presetKey);
+  state.activeCalibrationProfile = calibrationProfile;
+  game.setCalibrationProfile(calibrationProfile);
   mic.setCalibration({
     rmsThreshold: state.rmsThreshold,
     tuningOffsetCents: state.tuningOffsetCents,
     clarityThreshold: key === 'concertina' ? state.clarityThreshold : 0,
+    polyphonicEnabled: isPolyphonicMicActive(instrumentId, state.concertinaPolyphonyMode),
+    calibrationOffsets: buildEffectiveMidiOffsets(calibrationProfile, state.tuningOffsetCents),
+    harmonicWeights: calibrationProfile?.harmonicWeights ?? null,
   });
 }
 
@@ -378,6 +541,7 @@ function syncBestScoreHUD() {
   const best = localStore.getBestScore({
     songId: state.currentSongId,
     leadTrackIndex: state.leadTrackIndex,
+    trackKey: computeCurrentScoreTrackKey(),
     instrumentId: state.instrumentId,
     playMode: state.playMode,
   });
@@ -619,37 +783,233 @@ async function deleteCustomFolder(folderPath) {
 
 function persistCurrentSongSettings() {
   if (!state.currentSongId) return;
-  localStore.saveSongSettings(state.currentSongId, {
+  const payload = {
     leadTrackIndex: state.leadTrackIndex,
     octaveShift: state.octaveShift,
     semitoneTranspose: state.semitoneTranspose,
-  });
+  };
+  if (supportsSplitTrackRouting()) {
+    payload.trackRoutingMode = state.trackRoutingMode;
+    payload.lowerTrackIndex = state.lowerTrackIndex;
+    payload.upperTrackIndex = state.upperTrackIndex;
+  }
+  localStore.saveSongSettings(state.currentSongId, payload);
+}
+
+function collectTaggedHighwayNotes(parsedMidi) {
+  const tracks = parsedMidi?.tracks ?? [];
+  if (tracks.length === 0) return [];
+  if (!isEffectiveSplitRouting()) {
+    return tracks[state.leadTrackIndex]?.notes ?? tracks[0]?.notes ?? [];
+  }
+  const isConcertina = state.instrumentId === 'concertina';
+  const combined = [];
+  if (state.upperTrackIndex !== null && tracks[state.upperTrackIndex]) {
+    const upperRole = isConcertina ? 'rh' : 'upper';
+    for (const n of tracks[state.upperTrackIndex].notes) {
+      combined.push({ ...n, handRole: upperRole });
+    }
+  }
+  if (
+    state.lowerTrackIndex !== null &&
+    state.lowerTrackIndex !== state.upperTrackIndex &&
+    tracks[state.lowerTrackIndex]
+  ) {
+    const lowerRole = isConcertina ? 'lh' : 'lower';
+    for (const n of tracks[state.lowerTrackIndex].notes) {
+      combined.push({ ...n, handRole: lowerRole });
+    }
+  }
+  return combined.sort((a, b) => a.startTime - b.startTime || b.midi - a.midi);
+}
+
+function applyTrackRoleSelection(trackIndex, role) {
+  if (!state.parsedMidi) return;
+  const tracks = state.parsedMidi.tracks;
+  if (role === 'highway') {
+    state.leadTrackIndex = trackIndex;
+  } else if (role === 'lower') {
+    const prevLower = state.lowerTrackIndex;
+    state.lowerTrackIndex = trackIndex;
+    if (state.upperTrackIndex === trackIndex) {
+      if (prevLower !== null && prevLower !== trackIndex) {
+        state.upperTrackIndex = prevLower;
+      } else {
+        const fallback = tracks.findIndex((t, i) => i !== trackIndex && !t.isPercussion);
+        state.upperTrackIndex = fallback >= 0 ? fallback : null;
+      }
+    }
+    if (state.upperTrackIndex === null) state.leadTrackIndex = trackIndex;
+  } else if (role === 'upper') {
+    const prevUpper = state.upperTrackIndex;
+    state.upperTrackIndex = trackIndex;
+    state.leadTrackIndex = trackIndex;
+    if (state.lowerTrackIndex === trackIndex) {
+      if (prevUpper !== null && prevUpper !== trackIndex) {
+        state.lowerTrackIndex = prevUpper;
+      } else {
+        const fallback = tracks.findIndex((t, i) => i !== trackIndex && !t.isPercussion);
+        state.lowerTrackIndex = fallback >= 0 ? fallback : null;
+      }
+    }
+  } else if (role === 'backing') {
+    if (state.trackRoutingMode === 'single') {
+      const alt = tracks.findIndex((t, i) => i !== trackIndex && !t.isPercussion);
+      if (alt >= 0) state.leadTrackIndex = alt;
+    } else {
+      if (state.lowerTrackIndex === trackIndex) state.lowerTrackIndex = null;
+      if (state.upperTrackIndex === trackIndex) state.upperTrackIndex = null;
+      if (state.lowerTrackIndex === null && state.upperTrackIndex === null) {
+        const alt = tracks.findIndex((t, i) => i !== trackIndex && !t.isPercussion);
+        if (alt >= 0) {
+          state.upperTrackIndex = alt;
+          state.leadTrackIndex = alt;
+        } else {
+          state.upperTrackIndex = trackIndex;
+        }
+      }
+    }
+  }
+  persistCurrentSongSettings();
+  rebuildChartFromCurrentSong();
+  renderSongTree();
+}
+
+function handleRoutingModeSwitch(nextMode) {
+  if (!state.parsedMidi || !supportsSplitTrackRouting()) return;
+  const normalized = nextMode === 'split_tracks' ? 'split_tracks' : 'single';
+  if (normalized === state.trackRoutingMode) return;
+
+  state.trackRoutingMode = normalized;
+  if (normalized === 'split_tracks') {
+    const rec = recommendSplitTracks(state.parsedMidi, state.instrumentId, {
+      concertinaPreset: state.concertinaPreset,
+    });
+    if (rec.canAutoSplit) {
+      state.upperTrackIndex = rec.upperTrackIndex;
+      state.lowerTrackIndex = rec.lowerTrackIndex;
+      state.leadTrackIndex = rec.upperTrackIndex;
+      if (state.instrumentId === 'concertina') {
+        state.octaveShift = rec.suggestedOctaveShift;
+      }
+    } else {
+      const upperIdx = state.upperTrackIndex ?? state.leadTrackIndex ?? 0;
+      const lowerFallback = state.parsedMidi.tracks.findIndex((t, i) => i !== upperIdx && !t.isPercussion);
+      state.upperTrackIndex = upperIdx;
+      state.lowerTrackIndex = state.lowerTrackIndex ?? (lowerFallback >= 0 ? lowerFallback : null);
+      if (state.instrumentId === 'concertina') {
+        state.octaveShift = autoFitConcertinaOctave(
+          collectTaggedHighwayNotes(state.parsedMidi),
+          state.concertinaPreset,
+        );
+      }
+    }
+  } else {
+    state.leadTrackIndex = state.upperTrackIndex ?? state.lowerTrackIndex ?? state.leadTrackIndex ?? 0;
+    if (state.instrumentId === 'concertina') {
+      state.octaveShift = autoFitConcertinaOctave(
+        state.parsedMidi.tracks[state.leadTrackIndex]?.notes ?? [],
+        state.concertinaPreset,
+      );
+    }
+  }
+  persistCurrentSongSettings();
+  rebuildChartFromCurrentSong();
+  renderSongTree();
 }
 
 function syncTracksPanel() {
   if (!state.parsedMidi) return;
-  const optionNodes = [];
-  const listNodes = [];
+  const tracks = state.parsedMidi.tracks;
+  const canSplit = supportsSplitTrackRouting() && tracks.length >= 2;
+  const splitActive = isEffectiveSplitRouting();
+  const isConcertina = state.instrumentId === 'concertina';
 
-  state.parsedMidi.tracks.forEach((track, idx) => {
-    const option = document.createElement('option');
-    option.value = String(idx);
-    option.textContent = `${track.name} (${track.noteCount} notes · ${midiToNoteName(track.minMidi)}–${midiToNoteName(track.maxMidi)})`;
-    if (idx === state.leadTrackIndex) option.selected = true;
-    optionNodes.push(option);
+  els.trackRoutingFieldset.hidden = !canSplit;
+  if (canSplit) {
+    els.trackRoutingLegend.textContent = isConcertina ? 'Concertina Hand Routing' : 'Piano Track Routing';
+    els.routingSingleLabel.textContent = isConcertina ? 'Split 1 Track' : 'Single Track';
+    els.routingSplitLabel.textContent = isConcertina ? 'Track per Hand (LH / RH)' : 'Two Tracks (Lower / Upper)';
+    for (const radio of els.trackRoutingModeRadios) {
+      radio.checked = radio.value === state.trackRoutingMode;
+    }
+  }
 
-    const li = document.createElement('li');
-    const titleSpan = document.createElement('span');
-    titleSpan.textContent = `${idx === state.leadTrackIndex ? '★ ' : ''}${track.name}`;
-    const infoSpan = document.createElement('span');
-    infoSpan.textContent = `${track.noteCount} notes · ${track.instrumentName}`;
-    li.append(titleSpan, infoSpan);
-    listNodes.push(li);
+  if (splitActive) {
+    const hiLabel = isConcertina ? 'RH' : 'Upper';
+    const loLabel = isConcertina ? 'LH' : 'Lower';
+    const hiText = state.upperTrackIndex !== null ? `${hiLabel}: #${state.upperTrackIndex + 1}` : null;
+    const loText = state.lowerTrackIndex !== null ? `${loLabel}: #${state.lowerTrackIndex + 1}` : null;
+    els.tracksSummary.textContent = `Tracks & Routing (${[hiText, loText].filter(Boolean).join(' · ')})`;
+  } else {
+    els.tracksSummary.textContent =
+      tracks.length > 1 ? `Tracks & Key Transpose (#${state.leadTrackIndex + 1})` : 'Tracks & Key Transpose';
+  }
+
+  const totalShift = state.octaveShift * 12 + state.semitoneTranspose;
+  const rowNodes = tracks.map((track, idx) => {
+    const fragment = els.trackRoutingRowTemplate.content.cloneNode(true);
+    const fieldset = fragment.querySelector('.track-routing-row');
+    const legend = fragment.querySelector('[data-slot="legend"]');
+    const titleEl = fragment.querySelector('[data-slot="title"]');
+    const metaEl = fragment.querySelector('[data-slot="meta"]');
+    const hiPill = fragment.querySelector('[data-role-pill="highway"]');
+    const bgPill = fragment.querySelector('[data-role-pill="backing"]');
+    const loPill = fragment.querySelector('[data-role-pill="lower"]');
+    const upPill = fragment.querySelector('[data-role-pill="upper"]');
+    const loSpan = fragment.querySelector('[data-slot="lower-label"]');
+    const upSpan = fragment.querySelector('[data-slot="upper-label"]');
+
+    const trackTitle = `#${idx + 1} ${track.name}`;
+    const shiftedMin = Math.max(21, Math.min(108, track.minMidi + totalShift));
+    const shiftedMax = Math.max(21, Math.min(108, track.maxMidi + totalShift));
+    const spanStr = `${midiToNoteName(shiftedMin)}–${midiToNoteName(shiftedMax)}`;
+    legend.textContent = `Role for ${trackTitle}`;
+    titleEl.textContent = trackTitle;
+    metaEl.textContent = `${track.noteCount} notes · ${spanStr} · ${track.instrumentName}`;
+
+    loSpan.textContent = isConcertina ? 'LH' : 'Lower';
+    upSpan.textContent = isConcertina ? 'RH' : 'Upper';
+
+    const radioName = `track-role-${idx}`;
+    for (const pill of [hiPill, bgPill, loPill, upPill]) {
+      const input = pill.querySelector('input');
+      input.name = radioName;
+      input.addEventListener('change', () => {
+        if (input.checked) applyTrackRoleSelection(idx, input.value);
+      });
+    }
+
+    if (canSplit && state.trackRoutingMode === 'split_tracks') {
+      hiPill.hidden = true;
+      bgPill.hidden = false;
+      loPill.hidden = false;
+      upPill.hidden = false;
+
+      let activeRole = 'backing';
+      if (state.upperTrackIndex === idx) activeRole = 'upper';
+      else if (state.lowerTrackIndex === idx) activeRole = 'lower';
+      loPill.querySelector('input').checked = activeRole === 'lower';
+      upPill.querySelector('input').checked = activeRole === 'upper';
+      bgPill.querySelector('input').checked = activeRole === 'backing';
+    } else {
+      hiPill.hidden = false;
+      bgPill.hidden = false;
+      loPill.hidden = true;
+      upPill.hidden = true;
+
+      const isLead = idx === state.leadTrackIndex;
+      hiPill.querySelector('input').checked = isLead;
+      bgPill.querySelector('input').checked = !isLead;
+      if (tracks.length < 2) {
+        bgPill.querySelector('input').disabled = true;
+      }
+    }
+
+    return fieldset;
   });
 
-  els.leadTrackSelect.replaceChildren(...optionNodes);
-  els.trackListPreview.replaceChildren(...listNodes);
-
+  els.trackRoutingList.replaceChildren(...rowNodes);
   els.octaveShiftSelect.value = String(state.octaveShift);
   els.semitoneTransposeSelect.value = String(state.semitoneTranspose);
 }
@@ -658,13 +1018,16 @@ function rebuildChartFromCurrentSong() {
   if (!state.parsedMidi || state.parsedMidi.tracks.length === 0) return;
 
   const tracks = state.parsedMidi.tracks;
-  const leadTrack = tracks[state.leadTrackIndex] ?? tracks[0];
+  const splitActive = isEffectiveSplitRouting();
+  const isConcertina = state.instrumentId === 'concertina';
+  const rawHighwayNotes = collectTaggedHighwayNotes(state.parsedMidi);
 
-  const shiftedNotes = leadTrack.notes.map((n) => ({
+  const shiftedNotes = rawHighwayNotes.map((n) => ({
     ...n,
     midi: Math.max(21, Math.min(108, n.midi + state.octaveShift * 12 + state.semitoneTranspose)),
   }));
 
+  const pianoRange = state.instrumentId === 'piano' ? state.activeCalibrationProfile?.pianoRange : null;
   const { mappedNotes, config } = mapTrackNotesToHighway(state.instrumentId, shiftedNotes, {
     preferFourthFinger: state.stringsPreferFourth,
     stringsPreset: state.stringsPreset,
@@ -672,15 +1035,22 @@ function rebuildChartFromCurrentSong() {
     concertinaPreset: state.concertinaPreset,
     solverMode: state.concertinaSolverMode,
     polyphonyMode: state.concertinaPolyphonyMode,
+    pianoMinKey: pianoRange?.minKey,
+    pianoMaxKey: pianoRange?.maxKey,
   });
+
+  const highwaySet = splitActive
+    ? new Set([state.lowerTrackIndex, state.upperTrackIndex].filter((v) => v !== null))
+    : new Set([state.leadTrackIndex]);
 
   const backingNotes = [];
   for (let i = 0; i < tracks.length; i += 1) {
-    if (i === state.leadTrackIndex) continue;
+    if (highwaySet.has(i)) continue;
+    const shiftBackingOctave = splitActive && isConcertina ? state.octaveShift * 12 : 0;
     for (const n of tracks[i].notes) {
       backingNotes.push({
         ...n,
-        midi: Math.max(21, Math.min(108, n.midi + state.semitoneTranspose)),
+        midi: Math.max(21, Math.min(108, n.midi + shiftBackingOctave + state.semitoneTranspose)),
       });
     }
   }
@@ -701,7 +1071,19 @@ function rebuildChartFromCurrentSong() {
   }
   const shiftLabel = shiftParts.length > 0 ? ` (${shiftParts.join(', ')})` : '';
   const localTag = state.currentSongIsCustom ? ' · Saved Locally' : '';
-  const metaLine = `${state.parsedMidi.bpm} BPM • ${leadTrack.name}${shiftLabel}${localTag}`;
+
+  let routeLabel = (tracks[state.leadTrackIndex] ?? tracks[0]).name;
+  if (splitActive) {
+    const hiName = state.upperTrackIndex !== null ? `#${state.upperTrackIndex + 1}` : null;
+    const loName = state.lowerTrackIndex !== null ? `#${state.lowerTrackIndex + 1}` : null;
+    if (isConcertina) {
+      routeLabel = [hiName && `RH ${hiName}`, loName && `LH ${loName}`].filter(Boolean).join(' + ');
+    } else {
+      routeLabel = [hiName && `Upper ${hiName}`, loName && `Lower ${loName}`].filter(Boolean).join(' + ');
+    }
+  }
+
+  const metaLine = `${state.parsedMidi.bpm} BPM • ${routeLabel}${shiftLabel}${localTag}`;
 
   els.selectedSongTitle.textContent = state.currentSongTitle;
   els.songMeta.textContent = metaLine;
@@ -710,6 +1092,42 @@ function rebuildChartFromCurrentSong() {
   syncTracksPanel();
   syncTransportUI();
   syncBestScoreHUD();
+}
+
+function applyDefaultRoutingForSong(parsedMidi, { preserveShiftIfSingle = false } = {}) {
+  const rec = recommendLeadTrack(parsedMidi, state.instrumentId, {
+    stringsPreset: state.stringsPreset,
+    concertinaPreset: state.concertinaPreset,
+  });
+  state.leadTrackIndex = rec.leadTrackIndex;
+  state.trackRoutingMode = 'single';
+  state.lowerTrackIndex = null;
+  state.upperTrackIndex = null;
+
+  if (supportsSplitTrackRouting(state.instrumentId) && parsedMidi.tracks.length >= 2) {
+    const splitRec = recommendSplitTracks(parsedMidi, state.instrumentId, {
+      concertinaPreset: state.concertinaPreset,
+    });
+    if (splitRec.canAutoSplit) {
+      state.trackRoutingMode = 'split_tracks';
+      state.lowerTrackIndex = splitRec.lowerTrackIndex;
+      state.upperTrackIndex = splitRec.upperTrackIndex;
+      state.leadTrackIndex = splitRec.upperTrackIndex;
+      state.octaveShift = state.instrumentId === 'concertina' ? splitRec.suggestedOctaveShift : 0;
+      return;
+    }
+  }
+
+  if (preserveShiftIfSingle) return;
+  if (state.instrumentId === 'saxophone') {
+    const leadTrack = parsedMidi.tracks[rec.leadTrackIndex];
+    state.octaveShift = autoFitSaxOctave(leadTrack?.notes ?? [], state.saxTransposition);
+  } else if (state.instrumentId === 'concertina') {
+    const leadTrack = parsedMidi.tracks[rec.leadTrackIndex];
+    state.octaveShift = autoFitConcertinaOctave(leadTrack?.notes ?? [], state.concertinaPreset);
+  } else {
+    state.octaveShift = rec.suggestedOctaveShift;
+  }
 }
 
 function loadParsedSong(
@@ -729,22 +1147,31 @@ function loadParsedSong(
     state.leadTrackIndex = savedSongCfg.leadTrackIndex;
     state.octaveShift = savedSongCfg.octaveShift;
     state.semitoneTranspose = savedSongCfg.semitoneTranspose;
+    if (savedSongCfg.trackRoutingMode !== undefined && supportsSplitTrackRouting()) {
+      state.trackRoutingMode = savedSongCfg.trackRoutingMode;
+      state.lowerTrackIndex =
+        savedSongCfg.lowerTrackIndex != null && savedSongCfg.lowerTrackIndex < parsedMidi.tracks.length
+          ? savedSongCfg.lowerTrackIndex
+          : null;
+      state.upperTrackIndex =
+        savedSongCfg.upperTrackIndex != null && savedSongCfg.upperTrackIndex < parsedMidi.tracks.length
+          ? savedSongCfg.upperTrackIndex
+          : null;
+      if (
+        state.trackRoutingMode === 'split_tracks' &&
+        state.lowerTrackIndex === null &&
+        state.upperTrackIndex === null
+      ) {
+        applyDefaultRoutingForSong(parsedMidi, { preserveShiftIfSingle: true });
+      }
+    } else {
+      state.trackRoutingMode = 'single';
+      state.lowerTrackIndex = null;
+      state.upperTrackIndex = null;
+    }
   } else {
     state.semitoneTranspose = 0;
-    const rec = recommendLeadTrack(parsedMidi, state.instrumentId, {
-      stringsPreset: state.stringsPreset,
-      concertinaPreset: state.concertinaPreset,
-    });
-    state.leadTrackIndex = rec.leadTrackIndex;
-    if (state.instrumentId === 'saxophone') {
-      const leadTrack = parsedMidi.tracks[rec.leadTrackIndex];
-      state.octaveShift = autoFitSaxOctave(leadTrack?.notes ?? [], state.saxTransposition);
-    } else if (state.instrumentId === 'concertina') {
-      const leadTrack = parsedMidi.tracks[rec.leadTrackIndex];
-      state.octaveShift = autoFitConcertinaOctave(leadTrack?.notes ?? [], state.concertinaPreset);
-    } else {
-      state.octaveShift = rec.suggestedOctaveShift;
-    }
+    applyDefaultRoutingForSong(parsedMidi);
   }
 
   localStore.savePreferences({ selectedSongId: songId });
@@ -878,6 +1305,10 @@ async function enableMicrophone({ auto = false } = {}) {
       rmsThreshold: state.rmsThreshold,
       tuningOffsetCents: state.tuningOffsetCents,
       clarityThreshold: state.instrumentId === 'concertina' ? state.clarityThreshold : 0,
+      polyphonicEnabled: isPolyphonicMicActive(state.instrumentId, state.concertinaPolyphonyMode),
+      calibrationOffsets: buildEffectiveMidiOffsets(state.activeCalibrationProfile, state.tuningOffsetCents),
+      harmonicWeights: state.activeCalibrationProfile?.harmonicWeights ?? null,
+      captureRawAudio: Boolean(state.calibrationSession && state.calibrationSession.instrumentId !== 'piano'),
     });
     state.micActive = true;
     state.micAutoManaged = auto;
@@ -934,7 +1365,8 @@ function applyTuningOffsetCents(cents, { persist = true, instrumentId = state.in
 
   if (getMicInstrumentKey(state.instrumentId) === key) {
     state.tuningOffsetCents = clamped;
-    mic.setCalibration({ tuningOffsetCents: clamped });
+    const offsets = buildEffectiveMidiOffsets(state.activeCalibrationProfile, clamped);
+    mic.setCalibration({ tuningOffsetCents: clamped, calibrationOffsets: offsets });
     els.tuningOffsetSlider.value = String(clamped);
     els.tuningOffsetOutput.textContent = `${clamped > 0 ? '+' : ''}${clamped}¢`;
     updateRangeProgressFallback(els.tuningOffsetSlider);
@@ -944,126 +1376,25 @@ function applyTuningOffsetCents(cents, { persist = true, instrumentId = state.in
   }
 }
 
-async function calibrateSaxHorn() {
-  if (state.saxCalibrating) return;
-  if (!state.micActive) {
-    const ok = await enableMicrophone({ auto: false });
-    if (!ok) return;
-  }
-  await mic.resumeIfSuspended();
-  if (game.isPlaying) {
-    game.isPlaying = false;
-    synth.stopAllVoices();
-  }
-
-  state.saxCalibrating = true;
-  els.saxCalibrateBtn.disabled = true;
-  els.saxCalibrateBtn.textContent = "Listening… Hold L1 'B'";
-  els.saxCalibrateStatus.textContent = 'Hold a steady written B4 (Left Index L1 only) for ~1 second…';
-
-  const samples = [];
-  const startedAt = performance.now();
-  const poll = () => {
-    const { pitch } = mic.samplePitch();
-    if (pitch && pitch.confidence >= 0.72) {
-      samples.push(pitch.rawMidiFloat);
-    }
-    if (performance.now() - startedAt < 950) {
-      setTimeout(poll, 45);
-      return;
-    }
-
-    state.saxCalibrating = false;
-    els.saxCalibrateBtn.disabled = false;
-    els.saxCalibrateBtn.textContent = "Calibrate Horn (L1 'B')";
-
-    if (samples.length < 4) {
-      els.saxCalibrateStatus.textContent =
-        'Too quiet or unsteady — hold L1 (written B4) clearly near the mic and try again.';
-      return;
-    }
-
-    samples.sort((a, b) => a - b);
-    const medianRawMidi = samples[Math.floor(samples.length / 2)];
-    const result = classifySaxCalibrationNote(medianRawMidi, { preferredTransposition: state.saxTransposition });
-    const clampedOffset = Math.max(-100, Math.min(100, result.tuningOffsetCents));
-    const sign = clampedOffset > 0 ? '+' : '';
-
-    if (result.saxTransposition) {
-      state.saxTransposition = result.saxTransposition;
-      els.saxTranspositionSelect.value = result.saxTransposition;
-      localStore.savePreferences({ saxTransposition: result.saxTransposition });
-      applyTuningOffsetCents(clampedOffset, { persist: true, instrumentId: 'saxophone' });
-      if (state.parsedMidi) {
-        const track = state.parsedMidi.tracks[state.leadTrackIndex];
-        state.octaveShift = autoFitSaxOctave(track?.notes ?? [], state.saxTransposition);
-        persistCurrentSongSettings();
-      }
-      rebuildChartFromCurrentSong();
-      els.saxCalibrateStatus.textContent = `Calibrated: ${result.label} • Concert ${midiToNoteName(result.targetConcertMidi)} (${sign}${clampedOffset}¢ offset applied).`;
-    } else {
-      els.saxCalibrateStatus.textContent = `Heard Concert ${midiToNoteName(result.nearestMidi)} — finger L1 only (written B4) and try again so horn transposition & tuning offset can be calibrated.`;
-    }
-  };
-
-  setTimeout(poll, 45);
-}
-
-async function calibrateConcertinaReed() {
-  if (state.concertinaCalibrating) return;
-  if (!state.micActive) {
-    const ok = await enableMicrophone({ auto: false });
-    if (!ok) return;
-  }
-  await mic.resumeIfSuspended();
-  if (game.isPlaying) {
-    game.isPlaying = false;
-    synth.stopAllVoices();
-  }
-
-  const preset = getConcertinaPreset(state.concertinaPreset);
-  const ref = preset.calibrationRef;
-  state.concertinaCalibrating = true;
-  els.concertinaCalibrateBtn.disabled = true;
-  els.concertinaCalibrateBtn.textContent = `Listening… Hold ${ref.buttonLabel} (${ref.noteName})`;
-  els.concertinaCalibrateStatus.textContent = `Play a steady ${ref.buttonLabel} (${ref.noteName}) for ~1 second…`;
-
-  const samples = [];
-  const startedAt = performance.now();
-  const poll = () => {
-    const { pitch } = mic.samplePitch();
-    if (pitch && pitch.confidence >= 0.72) {
-      samples.push(pitch.rawMidiFloat);
-    }
-    if (performance.now() - startedAt < 950) {
-      setTimeout(poll, 45);
-      return;
-    }
-
-    state.concertinaCalibrating = false;
-    els.concertinaCalibrateBtn.disabled = false;
-    syncConcertinaCalibrationLabel();
-
-    if (samples.length < 4) {
-      els.concertinaCalibrateStatus.textContent = `Too quiet or unsteady — play ${ref.buttonLabel} (${ref.noteName}) clearly near the mic and try again.`;
-      return;
-    }
-
-    samples.sort((a, b) => a - b);
-    const medianRawMidi = samples[Math.floor(samples.length / 2)];
-    const result = classifyConcertinaCalibrationNote(medianRawMidi, state.concertinaPreset);
-    const sign = result.tuningOffsetCents > 0 ? '+' : '';
-
-    if (result.matchedReference) {
-      applyTuningOffsetCents(result.tuningOffsetCents, { persist: true, instrumentId: 'concertina' });
-      els.concertinaCalibrateStatus.textContent = `Calibrated: ${result.buttonLabel} (${result.expectedNoteName} · ~A=${result.estimatedA4Hz} Hz · ${sign}${result.tuningOffsetCents}¢ offset applied).`;
-    } else {
-      els.concertinaCalibrateStatus.textContent = `Heard ${result.nearestNoteName} — play ${result.buttonLabel} (${result.expectedNoteName}) so reed tuning can be calibrated.`;
-    }
-  };
-
-  setTimeout(poll, 45);
-}
+const calibrationWizard = createCalibrationWizard({
+  state,
+  els,
+  localStore,
+  calibrationScratch,
+  mic,
+  midiInput,
+  synth,
+  game,
+  enableMicrophone,
+  isMicInstrument,
+  getMicInstrumentKey,
+  getCurrentCalibrationPresetKey,
+  applyTuningOffsetCents,
+  syncActiveCalibrationProfile,
+  persistCurrentSongSettings,
+  rebuildChartFromCurrentSong,
+  updateRangeProgressFallback,
+});
 
 async function importMidiFiles(files, targetFolderPath = '') {
   if (!files || files.length === 0) return;
@@ -1124,17 +1455,24 @@ async function handleInstrumentChange(nextInstrumentId) {
   if (state.parsedMidi) {
     const savedSongCfg = localStore.getSongSettings(state.currentSongId);
     if (!savedSongCfg) {
-      const rec = recommendLeadTrack(state.parsedMidi, state.instrumentId, {
-        stringsPreset: state.stringsPreset,
+      applyDefaultRoutingForSong(state.parsedMidi);
+    } else if (savedSongCfg.trackRoutingMode === undefined && supportsSplitTrackRouting()) {
+      const splitRec = recommendSplitTracks(state.parsedMidi, state.instrumentId, {
         concertinaPreset: state.concertinaPreset,
       });
-      state.leadTrackIndex = rec.leadTrackIndex;
-      state.octaveShift =
-        state.instrumentId === 'saxophone'
-          ? autoFitSaxOctave(state.parsedMidi.tracks[rec.leadTrackIndex]?.notes ?? [], state.saxTransposition)
-          : state.instrumentId === 'concertina'
-            ? autoFitConcertinaOctave(state.parsedMidi.tracks[rec.leadTrackIndex]?.notes ?? [], state.concertinaPreset)
-            : rec.suggestedOctaveShift;
+      if (splitRec.canAutoSplit) {
+        state.trackRoutingMode = 'split_tracks';
+        state.lowerTrackIndex = splitRec.lowerTrackIndex;
+        state.upperTrackIndex = splitRec.upperTrackIndex;
+        state.leadTrackIndex = splitRec.upperTrackIndex;
+        if (state.instrumentId === 'concertina') {
+          state.octaveShift = splitRec.suggestedOctaveShift;
+        }
+      } else {
+        state.trackRoutingMode = 'single';
+      }
+    } else if (!supportsSplitTrackRouting()) {
+      state.trackRoutingMode = 'single';
     }
     rebuildChartFromCurrentSong();
     renderSongTree();
@@ -1244,9 +1582,12 @@ function setupDialogLightDismissFallback() {
     }
   }
 
-  for (const dialog of [els.pauseDialog, els.legalDialog]) {
+  for (const dialog of [els.pauseDialog, els.legalDialog, els.calibrationDialog]) {
     dialog.addEventListener('close', () => {
       dialog.returnValue = '';
+      if (dialog === els.calibrationDialog) {
+        calibrationWizard.teardown();
+      }
     });
   }
 }
@@ -1269,7 +1610,7 @@ function applySavedPreferencesToUI() {
   els.concertinaPresetSelect.value = state.concertinaPreset;
   els.concertinaSolverSelect.value = state.concertinaSolverMode;
   els.concertinaPolyphonySelect.value = state.concertinaPolyphonyMode;
-  syncConcertinaCalibrationLabel();
+  syncActiveCalibrationProfile();
 
   els.backingVolSlider.value = String(savedPrefs.backingVolumePct);
   els.backingVolOutput.textContent = `${savedPrefs.backingVolumePct}%`;
@@ -1436,6 +1777,7 @@ function bindEvents() {
     state.stringsPreset = els.stringsPresetSelect.value;
     localStore.savePreferences({ stringsPreset: state.stringsPreset });
     syncStringsLegendUI();
+    syncActiveCalibrationProfile();
     if (state.parsedMidi && !localStore.getSongSettings(state.currentSongId)) {
       const rec = recommendLeadTrack(state.parsedMidi, state.instrumentId, { stringsPreset: state.stringsPreset });
       state.leadTrackIndex = rec.leadTrackIndex;
@@ -1453,6 +1795,7 @@ function bindEvents() {
   els.saxTranspositionSelect.addEventListener('change', () => {
     state.saxTransposition = els.saxTranspositionSelect.value;
     localStore.savePreferences({ saxTransposition: state.saxTransposition });
+    syncActiveCalibrationProfile();
     rebuildChartFromCurrentSong();
   });
 
@@ -1464,21 +1807,14 @@ function bindEvents() {
     rebuildChartFromCurrentSong();
   });
 
-  els.saxCalibrateBtn.addEventListener('click', calibrateSaxHorn);
+  calibrationWizard.bindEvents();
 
   els.concertinaPresetSelect.addEventListener('change', () => {
     state.concertinaPreset = els.concertinaPresetSelect.value;
     localStore.savePreferences({ concertinaPreset: state.concertinaPreset });
-    syncConcertinaCalibrationLabel();
+    syncActiveCalibrationProfile();
     if (state.parsedMidi && !localStore.getSongSettings(state.currentSongId)) {
-      const rec = recommendLeadTrack(state.parsedMidi, state.instrumentId, {
-        concertinaPreset: state.concertinaPreset,
-      });
-      state.leadTrackIndex = rec.leadTrackIndex;
-      state.octaveShift = autoFitConcertinaOctave(
-        state.parsedMidi.tracks[rec.leadTrackIndex]?.notes ?? [],
-        state.concertinaPreset,
-      );
+      applyDefaultRoutingForSong(state.parsedMidi);
     }
     rebuildChartFromCurrentSong();
   });
@@ -1492,18 +1828,17 @@ function bindEvents() {
   els.concertinaPolyphonySelect.addEventListener('change', () => {
     state.concertinaPolyphonyMode = els.concertinaPolyphonySelect.value;
     localStore.savePreferences({ concertinaPolyphonyMode: state.concertinaPolyphonyMode });
+    mic.setCalibration({ polyphonicEnabled: isPolyphonicMicActive() });
     rebuildChartFromCurrentSong();
   });
 
   els.concertinaAutofitBtn.addEventListener('click', () => {
     if (!state.parsedMidi) return;
-    const track = state.parsedMidi.tracks[state.leadTrackIndex];
-    state.octaveShift = autoFitConcertinaOctave(track?.notes ?? [], state.concertinaPreset);
+    const rawNotes = collectTaggedHighwayNotes(state.parsedMidi);
+    state.octaveShift = autoFitConcertinaOctave(rawNotes, state.concertinaPreset);
     persistCurrentSongSettings();
     rebuildChartFromCurrentSong();
   });
-
-  els.concertinaCalibrateBtn.addEventListener('click', calibrateConcertinaReed);
 
   els.concertinaClaritySlider.addEventListener('input', () => {
     const threshold = Number((Number(els.concertinaClaritySlider.value) / 100).toFixed(2));
@@ -1589,6 +1924,7 @@ function bindEvents() {
 
   els.clearAllDataBtn.addEventListener('click', async () => {
     await songLibrary.clearAllCustomSongs();
+    await calibrationScratch.purgeAllRecordings();
     localStore.clearAllLocalStore();
     state.customSongs = [];
     state.customFolders = [];
@@ -1635,12 +1971,11 @@ function bindEvents() {
     await refreshLegalStorageSummary();
   });
 
-  els.leadTrackSelect.addEventListener('change', () => {
-    state.leadTrackIndex = Number(els.leadTrackSelect.value) || 0;
-    persistCurrentSongSettings();
-    rebuildChartFromCurrentSong();
-    renderSongTree();
-  });
+  for (const radio of els.trackRoutingModeRadios) {
+    radio.addEventListener('change', () => {
+      if (radio.checked) handleRoutingModeSwitch(radio.value);
+    });
+  }
 
   els.octaveShiftSelect.addEventListener('change', () => {
     state.octaveShift = Number(els.octaveShiftSelect.value) || 0;
@@ -1730,7 +2065,7 @@ function bindEvents() {
       tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'SUMMARY';
 
     if (e.key === 'Escape') {
-      if (state.screen === 'stage' && !els.pauseDialog.open && !els.legalDialog.open) {
+      if (state.screen === 'stage' && !els.pauseDialog.open && !els.legalDialog.open && !els.calibrationDialog.open) {
         e.preventDefault();
         openPauseMenu();
       }
@@ -1738,7 +2073,13 @@ function bindEvents() {
     }
 
     if (e.code === 'Space') {
-      if (state.screen !== 'stage' || isInteractiveTarget || els.pauseDialog.open || els.legalDialog.open) {
+      if (
+        state.screen !== 'stage' ||
+        isInteractiveTarget ||
+        els.pauseDialog.open ||
+        els.legalDialog.open ||
+        els.calibrationDialog.open
+      ) {
         return;
       }
       e.preventDefault();
@@ -1752,7 +2093,7 @@ function bindEvents() {
     }
 
     if (e.key === 'Enter') {
-      if (state.screen === 'lobby' && !isInteractiveTarget && !els.legalDialog.open) {
+      if (state.screen === 'lobby' && !isInteractiveTarget && !els.legalDialog.open && !els.calibrationDialog.open) {
         e.preventDefault();
         enterGameplayStage({ autoPlay: true });
       }
@@ -1816,6 +2157,7 @@ function simulationTick() {
     const { isNewBest } = localStore.recordCompletedRun({
       songId: state.currentSongId,
       leadTrackIndex: state.leadTrackIndex,
+      trackKey: computeCurrentScoreTrackKey(),
       instrumentId: state.instrumentId,
       playMode: state.playMode,
       score: snap.score,
@@ -1839,7 +2181,7 @@ function renderLoop(timestamp) {
   const frameDeltaMs = state.lastFrameTime ? timestamp - state.lastFrameTime : 16.6;
   state.lastFrameTime = timestamp;
 
-  const hasOpenModal = els.pauseDialog.open || els.legalDialog.open;
+  const hasOpenModal = els.pauseDialog.open || els.legalDialog.open || els.calibrationDialog.open;
   if (state.screen === 'stage' && state.activeViewMode === '3d') {
     const shouldFallback = frameBudgetMonitor.recordFrame(
       frameDeltaMs,
@@ -1851,15 +2193,33 @@ function renderLoop(timestamp) {
     }
   }
 
+  if (els.calibrationDialog.open && state.calibrationSession && state.calibrationSession.instrumentId !== 'piano') {
+    els.calibrationLiveLevelMeter.value = Math.min(100, Math.round(state.latestRms * 500));
+    if (state.latestPitch) {
+      const sign = state.latestPitch.centsOff >= 0 ? '+' : '';
+      els.calibrationLiveReadout.textContent = `${state.latestPitch.noteName} (${sign}${state.latestPitch.centsOff}¢)`;
+    } else {
+      els.calibrationLiveReadout.textContent = state.micActive ? 'Listening (quiet)…' : 'Mic disabled';
+    }
+  }
+
   if (els.calibrationDetails.open && (state.screen === 'lobby' || els.pauseDialog.open)) {
     els.micLevelMeter.value = Math.min(100, Math.round(state.latestRms * 500));
     if (state.latestPitch) {
-      const sign = state.latestPitch.centsOff >= 0 ? '+' : '';
-      const writtenSuffix =
-        state.instrumentId === 'saxophone'
-          ? ` · Written ${midiToSaxNoteName(state.latestPitch.nearestMidi + (state.highwayConfig?.transposition?.writtenOffset ?? 9))}`
-          : '';
-      els.calibrationPitchReadout.textContent = `${state.latestPitch.noteName} (${sign}${state.latestPitch.centsOff}¢)${writtenSuffix}`;
+      if (Array.isArray(state.latestPitch.detectedPitches) && state.latestPitch.detectedPitches.length > 1) {
+        const chordText = state.latestPitch.detectedPitches
+          .slice(0, 4)
+          .map((p) => p.noteName)
+          .join(' + ');
+        els.calibrationPitchReadout.textContent = chordText;
+      } else {
+        const sign = state.latestPitch.centsOff >= 0 ? '+' : '';
+        const writtenSuffix =
+          state.instrumentId === 'saxophone'
+            ? ` · Written ${midiToSaxNoteName(state.latestPitch.nearestMidi + (state.highwayConfig?.transposition?.writtenOffset ?? 9))}`
+            : '';
+        els.calibrationPitchReadout.textContent = `${state.latestPitch.noteName} (${sign}${state.latestPitch.centsOff}¢)${writtenSuffix}`;
+      }
     } else {
       els.calibrationPitchReadout.textContent = state.micActive ? 'Listening (quiet)…' : 'Mic disabled';
     }
@@ -1903,6 +2263,11 @@ async function tryAutoEnableMicOnBoot() {
 
 async function init() {
   setupDialogLightDismissFallback();
+  try {
+    await calibrationScratch.purgeAllRecordings();
+  } catch {
+    // ignore startup scratch cleanup failures
+  }
   applySavedPreferencesToUI();
   bindEvents();
   syncInstrumentPanels();
