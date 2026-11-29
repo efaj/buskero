@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mapTrackNotesToHighway } from '../src/instruments/index.mjs';
 import * as piano from '../src/instruments/piano.mjs';
 import * as saxophone from '../src/instruments/saxophone.mjs';
 import * as strings from '../src/instruments/strings.mjs';
@@ -151,4 +152,18 @@ test('Piano frames octave bounds cleanly and computes black/white geometry', () 
 
   const fSharp4 = piano.mapNoteToHighway(66, { minKey: cfg.minKey, maxKey: cfg.maxKey });
   assert.equal(cfg.lanes[fSharp4.primaryLane].isAccidental, true);
+
+  // Split Lower/Upper routing keeps independent finger-hint streams & non-color badges
+  const split = mapTrackNotesToHighway('piano', [
+    { midi: 67, startTime: 0, duration: 0.4, endTime: 0.4, handRole: 'lower' },
+    { midi: 72, startTime: 0, duration: 0.4, endTime: 0.4, handRole: 'upper' },
+    { midi: 60, startTime: 0.5, duration: 0.4, endTime: 0.9, handRole: 'lower' },
+    { midi: 76, startTime: 0.5, duration: 0.4, endTime: 0.9, handRole: 'upper' },
+  ]);
+  assert.equal(split.mappedNotes[0].handRole, 'lower');
+  assert.equal(split.mappedNotes[0].secondaryBadge, 'L·F5');
+  assert.equal(split.mappedNotes[1].handRole, 'upper');
+  assert.equal(split.mappedNotes[1].secondaryBadge, 'U·F1');
+  assert.equal(split.mappedNotes[2].secondaryBadge, 'L·F5'); // 60 - 67 = -7 within Lower stream
+  assert.equal(split.mappedNotes[3].secondaryBadge, 'U·F4'); // 76 - 72 = +4 within Upper stream
 });

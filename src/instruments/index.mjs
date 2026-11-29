@@ -25,10 +25,13 @@ export function mapTrackNotesToHighway(instrumentId, shiftedNotes, options = {})
     stringsPreset: options.stringsPreset,
     saxTransposition: options.saxTransposition,
     concertinaPreset: options.concertinaPreset,
+    pianoMinKey: options.pianoMinKey,
+    pianoMaxKey: options.pianoMaxKey,
   });
 
-  let prevMidi = null;
+  const prevMidiByRole = { any: null, lower: null, upper: null };
   const mappedNotes = shiftedNotes.map((n) => {
+    const role = n.handRole === 'lower' || n.handRole === 'upper' ? n.handRole : 'any';
     const mapped = mod.mapNoteToHighway(n.midi, {
       preferFourthFinger: options.preferFourthFinger,
       stringsPreset: options.stringsPreset,
@@ -36,9 +39,10 @@ export function mapTrackNotesToHighway(instrumentId, shiftedNotes, options = {})
       concertinaPreset: options.concertinaPreset,
       minKey: config.minKey,
       maxKey: config.maxKey,
-      prevMidi,
+      handRole: role,
+      prevMidi: prevMidiByRole[role],
     });
-    prevMidi = n.midi;
+    prevMidiByRole[role] = n.midi;
     return {
       ...n,
       ...mapped,

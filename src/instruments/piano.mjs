@@ -9,7 +9,15 @@ export function isBlackKey(midi) {
 /**
  * Determine a clean octave-padded [minKey..maxKey] keyboard span from song notes.
  */
-export function computeKeyboardRange(notes = []) {
+export function computeKeyboardRange(notes = [], options = {}) {
+  const calMin = Number(options.calibratedMinKey);
+  const calMax = Number(options.calibratedMaxKey);
+  if (Number.isFinite(calMin) && Number.isFinite(calMax) && calMax - calMin >= 12) {
+    return {
+      minKey: Math.max(21, Math.min(96, Math.round(calMin))),
+      maxKey: Math.max(33, Math.min(108, Math.round(calMax))),
+    };
+  }
   if (!notes || notes.length === 0) {
     return { minKey: 48, maxKey: 84 }; // C3..C6 default
   }
@@ -39,7 +47,10 @@ export function computeKeyboardRange(notes = []) {
 }
 
 export function getHighwayConfig(options = {}) {
-  const { minKey, maxKey } = computeKeyboardRange(options.notes ?? []);
+  const { minKey, maxKey } = computeKeyboardRange(options.notes ?? [], {
+    calibratedMinKey: options.pianoMinKey,
+    calibratedMaxKey: options.pianoMaxKey,
+  });
   const lanes = [];
   let whiteCount = 0;
   for (let m = minKey; m <= maxKey; m += 1) {
@@ -72,6 +83,8 @@ export function getHighwayConfig(options = {}) {
     if (!black) whiteIndex += 1;
   }
 
+  const hasSplitRoles = (options.notes ?? []).some((n) => n.handRole === 'lower' || n.handRole === 'upper');
+
   return {
     id: 'piano',
     name: `Piano (${midiToNoteName(minKey)} – ${midiToNoteName(maxKey)})`,
@@ -82,25 +95,31 @@ export function getHighwayConfig(options = {}) {
     groups: [
       {
         id: 'lh',
-        label: 'Left Hand (< C4)',
+        label: hasSplitRoles ? 'Lower Track (< C4)' : 'Left Hand (< C4)',
         startLane: 0,
         endLane: Math.max(0, Math.min(lanes.length - 1, 60 - minKey - 1)),
       },
-      { id: 'rh', label: 'Right Hand (C4+)', startLane: Math.max(0, 60 - minKey), endLane: lanes.length - 1 },
+      {
+        id: 'rh',
+        label: hasSplitRoles ? 'Upper Track (C4+)' : 'Right Hand (C4+)',
+        startLane: Math.max(0, 60 - minKey),
+        endLane: lanes.length - 1,
+      },
     ],
   };
 }
 
 /**
- * Heuristic melodic finger hint (1..5) based on hand split at Middle C (60) and step direction.
+ * Heuristic melodic finger hint (1..5) based on split stream (`lower` / `upper`)
+ * or Middle C (60) split and step direction.
  */
-export function estimatePianoFinger(midi, prevMidi = null) {
-  const isRightHand = midi >= 60;
+export function estimatePianoFinger(midi, prevMidi = null, handRole = 'any') {
+  const isRightHand = handRole === 'upper' ? true : handRole === 'lower' ? false : midi >= 60;
   if (prevMidi == null) {
     return isRightHand ? 1 : 5;
   }
   const diff = midi - prevMidi;
-  if (diff === 0) return isRightHand ? 2 : 2;
+  if (diff === 0) return 2;
   if (isRightHand) {
     if (diff >= 7) return 5;
     if (diff >= 4) return 4;
@@ -119,21 +138,32 @@ export function estimatePianoFinger(midi, prevMidi = null) {
 export function mapNoteToHighway(midiNote, context = {}) {
   const minKey = context.minKey ?? 48;
   const maxKey = context.maxKey ?? 84;
+  const handRole = context.handRole === 'lower' || context.handRole === 'upper' ? context.handRole : 'any';
   const rounded = Math.round(midiNote);
   const clamped = Math.max(minKey, Math.min(maxKey, rounded));
   const laneIndex = clamped - minKey;
   const black = isBlackKey(clamped);
   const noteName = midiToNoteName(rounded);
-  const fingerHint = context.fingerHint ?? estimatePianoFinger(rounded, context.prevMidi);
+  const fingerHint = context.fingerHint ?? estimatePianoFinger(rounded, context.prevMidi, handRole);
+
+  let color = black ? '#c084fc' : '#38bdf8';
+  let secondaryBadge = `F${fingerHint}`;
+  if (handRole === 'lower') {
+    color = black ? '#10b981' : '#34d399';
+    secondaryBadge = `L·F${fingerHint}`;
+  } else if (handRole === 'upper') {
+    secondaryBadge = `U·F${fingerHint}`;
+  }
 
   return {
     laneIndices: [laneIndex],
     primaryLane: laneIndex,
-    color: black ? '#c084fc' : '#38bdf8',
+    color,
     shape: 'pill',
     badgeText: `${noteName}`,
-    secondaryBadge: `F${fingerHint}`,
+    secondaryBadge,
     fingerHint,
+    handRole,
     targetMidi: rounded,
     writtenMidi: rounded,
     noteName,
