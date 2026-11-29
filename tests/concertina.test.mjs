@@ -12,7 +12,9 @@ import {
   CONCERTINA_PRESETS,
   classifyConcertinaCalibrationNote,
   getCandidatesForMidi,
+  recommendSplitTracks,
 } from '../src/instruments/concertinaLayout.mjs';
+import { SAMPLE_SONGS } from '../src/midi/sampleSongs.mjs';
 
 test('Concertina 60-reed tables match authoritative Wheatstone C/G, Jeffries C/G, G/D Wheatstone, and 20-Button C/G layouts', () => {
   assert.equal(CONCERTINA_COLUMNS.length, 10);
@@ -211,4 +213,53 @@ test('autoFitConcertinaOctave, calibration classifier, and waitPrompt match pres
   assert.equal(cfg20.centerGapBeforeLane, 5);
   const noteC5 = mapNoteToHighway(72, { concertinaPreset: '30_cg_wheatstone' });
   assert.match(noteC5.waitPrompt, /^PUSH • R6 Home \(C5\)$/);
+});
+
+test('Split LH/RH solver enforces hand isolation, shared Push/Pull tuples, same-column multi-rung merge, and Wellerman auto-partition', () => {
+  // 1. Hand constraint forces LH (L1..L5, col 0..4) vs RH (R6..R10, col 5..9)
+  const lhC5 = getCandidatesForMidi('20_cg', 72, { hand: 'lh' });
+  assert.ok(lhC5.length > 0 && lhC5.every((c) => c.hand === 'lh' && c.colIndex <= 4));
+  const rhC5 = getCandidatesForMidi('20_cg', 72, { hand: 'rh' });
+  assert.ok(rhC5.length > 0 && rhC5.every((c) => c.hand === 'rh' && c.colIndex >= 5));
+
+  // 2. Joint autoFitConcertinaOctave lifts 8va two-track arrangement (+1 oct) onto 20_cg exact buttons
+  const eightVaSplit = [
+    { midi: 71, handRole: 'rh' }, // B4 -> B5 (83)
+    { midi: 64, handRole: 'rh' }, // E4 -> E5 (76)
+    { midi: 47, handRole: 'lh' }, // B2 -> B3 (59)
+    { midi: 52, handRole: 'lh' }, // E3 -> E4 (64)
+  ];
+  assert.equal(autoFitConcertinaOctave(eightVaSplit, '20_cg'), 1);
+
+  // 3. Same-column cross-row chord (LH L4 Inner F4=65? Wait: Pull F4=65 is L4 Home, C5=72 is L4 Inner!)
+  // Consolidates onto one shared hurdle card with activeRowIndices: [0, 1]
+  const multiRungChord = [
+    { midi: 72, startTime: 0.0, endTime: 0.4, duration: 0.4, handRole: 'lh' }, // C5 (L4 Inner Pull = 72)
+    { midi: 65, startTime: 0.0, endTime: 0.4, duration: 0.4, handRole: 'lh' }, // F4 (L4 Home Pull = 65)
+    { midi: 77, startTime: 0.0, endTime: 0.4, duration: 0.4, handRole: 'rh' }, // F5 (R8 Home Pull = 77)
+  ];
+  const polySolved = solveConcertinaSequence(multiRungChord, {
+    concertinaPreset: '20_cg',
+    polyphonyMode: 'polyphonic_experimental',
+  });
+  assert.equal(polySolved.mappedNotes.length, 3);
+  assert.ok(polySolved.mappedNotes.every((n) => n.direction === 'pull' && n.unscored === false));
+  const mergedCard = polySolved.mappedNotes.find((n) => n.colId === 'L4' && !n.mergedIntoColumnCard);
+  const mergedDup = polySolved.mappedNotes.find((n) => n.colId === 'L4' && n.mergedIntoColumnCard);
+  assert.ok(mergedCard && mergedDup);
+  assert.deepEqual(mergedCard.activeRowIndices, [0, 1]);
+  assert.match(mergedCard.waitPrompt, /Inner\+Home/);
+
+  // 4. Built-in Wellerman auto-partitions cleanly for Concertina (shift 0, 100% 20_cg exact) & Piano
+  const wellerman = SAMPLE_SONGS.find((s) => s.id === 'wellerman-shanty');
+  const recConcertina = recommendSplitTracks(wellerman.parsed, 'concertina', { concertinaPreset: '20_cg' });
+  assert.equal(recConcertina.canAutoSplit, true);
+  assert.equal(recConcertina.upperTrackIndex, 0);
+  assert.equal(recConcertina.lowerTrackIndex, 1);
+  assert.equal(recConcertina.suggestedOctaveShift, 0);
+
+  const recPiano = recommendSplitTracks(wellerman.parsed, 'piano');
+  assert.equal(recPiano.canAutoSplit, true);
+  assert.equal(recPiano.upperTrackIndex, 0);
+  assert.equal(recPiano.lowerTrackIndex, 1);
 });
