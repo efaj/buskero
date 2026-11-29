@@ -763,6 +763,10 @@
     gap: 0.3rem;
   }
 
+  .concertina-legend {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   .legend-chip {
     display: inline-flex;
     align-items: center;
@@ -784,6 +788,9 @@
   .shape-diamond { color: #ffb703; }
   .shape-triangle { color: #ff2e5b; }
   .shape-star { color: #5ce62e; }
+  .shape-push { color: #ff6b2b; }
+  .shape-pull { color: #00b4ff; }
+  .shape-air { color: #f59e0b; }
 
   .status-pill {
     padding: 0.4rem 0.6rem;

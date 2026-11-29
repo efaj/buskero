@@ -35,6 +35,10 @@
           <span>Saxophone (Mic)</span>
         </label>
         <label class="mode-pill">
+          <input type="radio" name="instrument" value="concertina">
+          <span>Concertina (Mic)</span>
+        </label>
+        <label class="mode-pill">
           <input type="radio" name="instrument" value="piano">
           <span>Piano (MIDI / Keys)</span>
         </label>
@@ -241,6 +245,45 @@
                   <p class="helper-note" id="sax-calibrate-status">Play a steady written B4 (Left Index L1 only) to auto-detect horn transposition &amp; tuning offset.</p>
                 </div>
 
+                <div id="concertina-options" class="option-group" hidden>
+                  <label class="field-label" for="concertina-preset-select">Instrument &amp; Layout</label>
+                  <select id="concertina-preset-select" class="text-control">
+                    <option value="30_cg_wheatstone" selected>30-Button C/G (Wheatstone)</option>
+                    <option value="30_cg_jeffries">30-Button C/G (Jeffries)</option>
+                    <option value="30_gd_wheatstone">30-Button G/D (Wheatstone)</option>
+                    <option value="20_cg">20-Button C/G</option>
+                  </select>
+
+                  <div class="lobby-options-grid">
+                    <div class="option-cell">
+                      <label class="field-label" for="concertina-solver-mode">Fingering Solver</label>
+                      <select id="concertina-solver-mode" class="text-control">
+                        <option value="beginner" selected>Home Rows First (Beginner)</option>
+                        <option value="trad_flow">Smooth Bellows &amp; Cross-Row (Trad Flow)</option>
+                      </select>
+                    </div>
+
+                    <div class="option-cell">
+                      <label class="field-label" for="concertina-polyphony-select">MIDI Polyphony</label>
+                      <select id="concertina-polyphony-select" class="text-control">
+                        <option value="monophonic" selected>Monophonic Melody (Recommended)</option>
+                        <option value="accompaniment_guides">Melody + Visual LH Guides (Unscored)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="input-actions">
+                    <button type="button" id="concertina-autofit-btn" class="btn secondary btn-sm">Auto-Fit Octave</button>
+                    <button type="button" id="concertina-calibrate-btn" class="btn primary btn-sm">Calibrate Concertina (Home R6 Push — C5)</button>
+                  </div>
+                  <p class="helper-note" id="concertina-calibrate-status" aria-live="polite">Play a steady Home R6 Push (C5) on your acoustic concertina to calibrate reed tuning offset (A=440–445+ Hz).</p>
+                  <div class="legend-grid concertina-legend" aria-label="Concertina bellows direction key">
+                    <span class="legend-chip"><span class="shape-dot shape-push" aria-hidden="true">» ● «</span> PUSH (In)</span>
+                    <span class="legend-chip"><span class="shape-dot shape-pull" aria-hidden="true">« ● »</span> PULL (Out)</span>
+                    <span class="legend-chip"><span class="shape-dot shape-air" aria-hidden="true">◆</span> [AIR] Valve</span>
+                  </div>
+                </div>
+
                 <div id="piano-options" class="option-group" hidden>
                   <p class="helper-note" id="midi-device-summary">Checking Web MIDI availability…</p>
                   <p class="helper-note">Tip: Click the bottom piano keys or press keys <code>A–K</code> (<code>Z</code>/<code>X</code> to shift octave) to test without hardware.</p>
@@ -302,6 +345,14 @@
                         <input type="range" id="tuning-offset-slider" min="-100" max="100" step="2" value="0">
                         <button type="button" id="tuning-offset-reset-btn" class="btn secondary btn-sm">Reset 0¢</button>
                       </div>
+                    </div>
+
+                    <div class="slider-row" id="concertina-clarity-row" hidden>
+                      <div class="slider-head">
+                        <label for="concertina-clarity-slider">Concertina Reed Clarity Gate</label>
+                        <output id="concertina-clarity-output" for="concertina-clarity-slider">0.78</output>
+                      </div>
+                      <input type="range" id="concertina-clarity-slider" min="55" max="90" step="2" value="78">
                     </div>
 
                     <label class="checkbox-row">
@@ -419,6 +470,10 @@
           <label class="mode-pill">
             <input type="radio" name="pause-instrument" value="saxophone">
             <span>Saxophone (Mic)</span>
+          </label>
+          <label class="mode-pill">
+            <input type="radio" name="pause-instrument" value="concertina">
+            <span>Concertina (Mic)</span>
           </label>
           <label class="mode-pill">
             <input type="radio" name="pause-instrument" value="piano">

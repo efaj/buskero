@@ -13,6 +13,7 @@
 ## Hardware Verification Status (Hand-Off Context)
 
 - **Strings (Mic):** Tested on a real acoustic violin — user confirmed *"mic was perfect, nothing to add."* Do **not** alter YIN sensitivity or Strings pitch matching behavior unless requested; preset layouts cover 4-string Violin (`G·D·A·E`), 5-string Violin (`C·G·D·A·E`), and Viola (`C·G·D·A`).
+- **Concertina (Mic):** Acoustic microphone-only Anglo Concertina (`30-Button C/G Wheatstone`, `30-Button C/G Jeffries`, `30-Button G/D Wheatstone`, `20-Button C/G`) with Viterbi DP fingering solver (`Beginner` Home Rows First vs. `Trad Flow` Smooth Bellows), bellows `[AIR]` valve budget cues, `Home R6 Push` reed calibration (`C5` / `G4`), reed clarity gate (`0.78`), and `±40¢` pitch tolerance. Zero QWERTY, pointer, or MIDI-controller emulation.
 - **Saxophone (Mic):** Initial horn test felt *"off"*; upgraded with `4096`-sample FFT, gated weak-fundamental `2*tau` harmonic guard, `Calibrate Horn (Play L1 'B')`, `tuningOffsetCents` (`-100¢..+100¢`), sax-native flat enharmonics (`Eb`/`Bb`), Dual Written+Concert pitch readout, and the Saxophone Intonation Gauge. **Pending re-test on physical saxophone** — if still off, inspect the live calibration readout (`Concert` vs. `Written` pitch and `rawCentsOff`) first.
 - **Piano (Web MIDI):** Verified with virtual/computer keys (`A–K`, `Z`/`X` octave shift); **pending test with physical USB/Bluetooth MIDI keyboard**. Web MIDI requires Chrome, Edge, or Firefox on `localhost` or `https://` (Safari/iOS WebKit blocks `navigator.requestMIDIAccess`).
 

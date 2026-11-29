@@ -1,7 +1,7 @@
 # Buskero: Arcade loop trainer for sax, strings & MIDI keys
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fefaj%2Fbuskero.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2Fefaj%2Fbuskero?ref=badge_shield)
 
-**Buskero** is a 100% local, zero-dependency, browser-based arcade practice trainer for real **Saxophone**, **Strings (Violin / 5-String / Viola)**, and **Piano / MIDI Keys**. Drop in any Standard MIDI (`.mid` / `.midi`) file (saved locally in `IndexedDB`), switch between **3D Stage** (hardware WebGL Guitar Hero-style perspective) and **2D Flat** views, loop tricky phrases with `Set A` / `Set B`, slow down tempo without changing pitch, and get instant **AudioWorklet + Web Worker YIN Pitch** or **Web MIDI** feedback on flipped, finger-first highways.
+**Buskero** is a 100% local, zero-dependency, browser-based arcade practice trainer for real **Saxophone**, **Strings (Violin / 5-String / Viola)**, **Anglo Concertina**, and **Piano / MIDI Keys**. Drop in any Standard MIDI (`.mid` / `.midi`) file (saved locally in `IndexedDB`), switch between **3D Stage** (hardware WebGL Guitar Hero-style perspective) and **2D Flat** views, loop tricky phrases with `Set A` / `Set B`, slow down tempo without changing pitch, and get instant **AudioWorklet + Web Worker YIN Pitch** or **Web MIDI** feedback on flipped, finger-first highways.
 
 ---
 
@@ -14,6 +14,13 @@
 - **Flipped Finger-First Highways:**
   - **Saxophone:** Laid-down 11-lane Left Hand / Right Hand key stack (`OCT | PALM | L1 | L2 | L3 | L-PK` · `R1 | R2 | R3 | SIDE | R-PK`) with `Alto (E♭)`, `Tenor (B♭)`, `Soprano (B♭)`, and `Concert (C)` transposition, `Auto-Fit Octave`, and **`Calibrate Horn (Play L1 'B')`**.
   - **Strings (Violin / 5-String / Viola):** Flipped 7-lane fingerboard (`L1 | 1 | L2 | H2 | 3 | H3/L4 | 4`) plus full-width horizontal Open-string bars, vertically stacked TAB-style 3D string blocks across `G·D·A·E`, `C·G·D·A·E`, or `C·G·D·A` with distinct shapes (`■/●/◆/▲/★`), optional 4th-finger preference, and a live `-50¢ .. +50¢` intonation gauge.
+
+### Anglo Concertina (`Concertina (Mic)`)
+
+- **Real Acoustic Microphone Only:** Graded within `±40¢` via the YIN pitch worker with a configurable **Reed Clarity Gate** (`0.78`) to ignore mechanical button clack and bellows air hiss. Click **`Calibrate Concertina (Home R6 Push — C5 / G4)`** to match vintage/heritage reeds (`A = 440–445+ Hz`).
+- **Four Sub-Instrument Presets:** `30-Button C/G (Wheatstone)`, `30-Button C/G (Jeffries)`, `30-Button G/D (Wheatstone)`, and `20-Button C/G`, stacked bottom-to-top (`Inner`, `Home`, `Outer`) across `L1..L5 | Bellows | R6..R10`.
+- **Viterbi DP Solver & `[AIR]` Budget:** Choose `Home Rows First (Beginner)` or `Smooth Bellows & Cross-Row (Trad Flow)` to optimize Push (`#ff6b2b` `»` / `><`) vs. Pull (`#00b4ff` `«` / `<>`) phrasing and emit `[AIR]` valve cues before running out of stroke.
+  - **Anglo Concertina (`Concertina (Mic)`):** Acoustic-only 10-column (`L1..L5 | Bellows | R6..R10`) stacked 2- or 3-row (`Inner / Home / Outer`) highway across `30-Button C/G (Wheatstone)`, `30-Button C/G (Jeffries)`, `30-Button G/D (Wheatstone)`, and `20-Button C/G` layouts, with Viterbi DP bellows/fingering solving (`Beginner` / `Trad Flow`), `[AIR]` thumb-valve cues, Push (`»` `#ff6b2b`) / Pull (`«` `#00b4ff`) coding, reed clarity gating, and `Home R6 Push` calibration.
   - **Piano / MIDI Keys:** Dynamic octave-framed proportional keyboard (clickable in both 2D and 3D!) with melodic finger hints (`1–5`), hardware **Web MIDI** support, plus computer keyboard (`A–K`, `Z`/`X` octave shift) fallback.
 
 ---
