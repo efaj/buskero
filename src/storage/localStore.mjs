@@ -1,16 +1,25 @@
 export const PREFS_STORAGE_KEY = 'buskero:prefs:v1';
 export const SCORES_STORAGE_KEY = 'buskero:scores:v1';
 
-const VALID_INSTRUMENTS = new Set(['strings', 'saxophone', 'piano']);
+const VALID_INSTRUMENTS = new Set(['strings', 'saxophone', 'concertina', 'piano']);
 const VALID_VIEW_MODES = new Set(['auto', '2d', '3d']);
 const VALID_PLAY_MODES = new Set(['realtime', 'wait']);
 const VALID_STRINGS_PRESETS = new Set(['violin_4', 'violin_5', 'viola_4']);
 const VALID_SAX_TRANSPOSITIONS = new Set(['alto_eb', 'tenor_bb', 'soprano_bb', 'concert_c']);
+const VALID_CONCERTINA_PRESETS = new Set(['30_cg_wheatstone', '30_cg_jeffries', '30_gd_wheatstone', '20_cg']);
+const VALID_CONCERTINA_SOLVER_MODES = new Set(['beginner', 'trad_flow']);
+const VALID_CONCERTINA_POLYPHONY_MODES = new Set(['monophonic', 'accompaniment_guides']);
 const RESERVED_FOLDER_NAMES = new Set(['built-in songs', 'built-in', 'uploaded songs', 'uploaded']);
 
 function normalizeInstrumentId(raw) {
   if (raw === 'violin') return 'strings';
   return VALID_INSTRUMENTS.has(raw) ? raw : DEFAULT_PREFERENCES.instrumentId;
+}
+
+function getMicProfileKey(instrumentId) {
+  if (instrumentId === 'saxophone') return 'saxophone';
+  if (instrumentId === 'concertina') return 'concertina';
+  return 'strings';
 }
 
 export function normalizeFolderPath(raw) {
@@ -34,6 +43,13 @@ export const DEFAULT_MIC_SETTINGS = Object.freeze({
   roomFilterEnabled: false,
 });
 
+export const DEFAULT_CONCERTINA_MIC_SETTINGS = Object.freeze({
+  rmsThreshold: 0.014,
+  tuningOffsetCents: 0,
+  roomFilterEnabled: false,
+  clarityThreshold: 0.78,
+});
+
 export const DEFAULT_PREFERENCES = Object.freeze({
   instrumentId: 'strings',
   viewMode: 'auto',
@@ -43,6 +59,9 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   stringsPreset: 'violin_4',
   stringsPreferFourth: false,
   saxTransposition: 'alto_eb',
+  concertinaPreset: '30_cg_wheatstone',
+  concertinaSolverMode: 'beginner',
+  concertinaPolyphonyMode: 'monophonic',
   backingVolumePct: 70,
   leadVolumePct: 60,
   leadGuideUserOverride: false,
@@ -53,6 +72,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   micSettings: Object.freeze({
     strings: DEFAULT_MIC_SETTINGS,
     saxophone: DEFAULT_MIC_SETTINGS,
+    concertina: DEFAULT_CONCERTINA_MIC_SETTINGS,
   }),
   selectedSongId: 'ode-to-joy',
   songSettings: {},
@@ -110,20 +130,26 @@ function sanitizeCustomFolders(raw) {
   return Array.from(seen).toSorted((a, b) => a.localeCompare(b));
 }
 
-function sanitizeMicProfile(raw, fallback = DEFAULT_MIC_SETTINGS) {
+function sanitizeMicProfile(raw, fallback = DEFAULT_MIC_SETTINGS, { includeClarity = false } = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  return {
+  const profile = {
     rmsThreshold: Number(clampNumber(src.rmsThreshold, 0.004, 0.04, fallback.rmsThreshold).toFixed(3)),
     tuningOffsetCents: Math.round(clampNumber(src.tuningOffsetCents, -100, 100, fallback.tuningOffsetCents)),
     roomFilterEnabled:
       src.roomFilterEnabled !== undefined ? Boolean(src.roomFilterEnabled) : Boolean(fallback.roomFilterEnabled),
   };
+  if (includeClarity) {
+    profile.clarityThreshold = Number(
+      clampNumber(src.clarityThreshold, 0.55, 0.92, fallback.clarityThreshold ?? 0.78).toFixed(2),
+    );
+  }
+  return profile;
 }
 
 export function sanitizePreferences(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const instrumentId = normalizeInstrumentId(src.instrumentId);
-  const activeMicKey = instrumentId === 'saxophone' ? 'saxophone' : 'strings';
+  const activeMicKey = getMicProfileKey(instrumentId);
   const legacyProfile = sanitizeMicProfile(src, DEFAULT_MIC_SETTINGS);
 
   const micSettings =
@@ -131,10 +157,17 @@ export function sanitizePreferences(raw = {}) {
       ? {
           strings: sanitizeMicProfile(src.micSettings.strings ?? src.micSettings.violin, DEFAULT_MIC_SETTINGS),
           saxophone: sanitizeMicProfile(src.micSettings.saxophone, DEFAULT_MIC_SETTINGS),
+          concertina: sanitizeMicProfile(src.micSettings.concertina, DEFAULT_CONCERTINA_MIC_SETTINGS, {
+            includeClarity: true,
+          }),
         }
       : {
           strings: activeMicKey === 'strings' ? legacyProfile : { ...DEFAULT_MIC_SETTINGS },
           saxophone: activeMicKey === 'saxophone' ? legacyProfile : { ...DEFAULT_MIC_SETTINGS },
+          concertina:
+            activeMicKey === 'concertina'
+              ? sanitizeMicProfile(src, DEFAULT_CONCERTINA_MIC_SETTINGS, { includeClarity: true })
+              : { ...DEFAULT_CONCERTINA_MIC_SETTINGS },
         };
 
   const activeProfile = micSettings[activeMicKey];
@@ -150,6 +183,15 @@ export function sanitizePreferences(raw = {}) {
     saxTransposition: VALID_SAX_TRANSPOSITIONS.has(src.saxTransposition)
       ? src.saxTransposition
       : DEFAULT_PREFERENCES.saxTransposition,
+    concertinaPreset: VALID_CONCERTINA_PRESETS.has(src.concertinaPreset)
+      ? src.concertinaPreset
+      : DEFAULT_PREFERENCES.concertinaPreset,
+    concertinaSolverMode: VALID_CONCERTINA_SOLVER_MODES.has(src.concertinaSolverMode)
+      ? src.concertinaSolverMode
+      : DEFAULT_PREFERENCES.concertinaSolverMode,
+    concertinaPolyphonyMode: VALID_CONCERTINA_POLYPHONY_MODES.has(src.concertinaPolyphonyMode)
+      ? src.concertinaPolyphonyMode
+      : DEFAULT_PREFERENCES.concertinaPolyphonyMode,
     backingVolumePct: Math.round(clampNumber(src.backingVolumePct, 0, 100, DEFAULT_PREFERENCES.backingVolumePct)),
     leadVolumePct: Math.round(clampNumber(src.leadVolumePct, 0, 100, DEFAULT_PREFERENCES.leadVolumePct)),
     leadGuideUserOverride: Boolean(src.leadGuideUserOverride),
@@ -240,18 +282,20 @@ export function createLocalStore({ storage } = {}) {
     const current = loadPreferences();
     const nextInstrument =
       patch.instrumentId !== undefined ? normalizeInstrumentId(patch.instrumentId) : current.instrumentId;
-    const targetMicKey = nextInstrument === 'saxophone' ? 'saxophone' : 'strings';
+    const targetMicKey = getMicProfileKey(nextInstrument);
 
     let nextMicSettings = current.micSettings;
     if (patch.micSettings && typeof patch.micSettings === 'object') {
       nextMicSettings = {
         strings: { ...current.micSettings.strings, ...(patch.micSettings.strings ?? patch.micSettings.violin) },
         saxophone: { ...current.micSettings.saxophone, ...patch.micSettings.saxophone },
+        concertina: { ...current.micSettings.concertina, ...patch.micSettings.concertina },
       };
     } else if (
       patch.rmsThreshold !== undefined ||
       patch.tuningOffsetCents !== undefined ||
-      patch.roomFilterEnabled !== undefined
+      patch.roomFilterEnabled !== undefined ||
+      patch.clarityThreshold !== undefined
     ) {
       nextMicSettings = {
         ...current.micSettings,
@@ -260,6 +304,9 @@ export function createLocalStore({ storage } = {}) {
           ...(patch.rmsThreshold !== undefined ? { rmsThreshold: patch.rmsThreshold } : {}),
           ...(patch.tuningOffsetCents !== undefined ? { tuningOffsetCents: patch.tuningOffsetCents } : {}),
           ...(patch.roomFilterEnabled !== undefined ? { roomFilterEnabled: patch.roomFilterEnabled } : {}),
+          ...(patch.clarityThreshold !== undefined && targetMicKey === 'concertina'
+            ? { clarityThreshold: patch.clarityThreshold }
+            : {}),
         },
       };
     }
@@ -276,13 +323,13 @@ export function createLocalStore({ storage } = {}) {
 
   function getMicSettings(instrumentId = 'strings') {
     const prefs = loadPreferences();
-    const key = instrumentId === 'saxophone' ? 'saxophone' : 'strings';
+    const key = getMicProfileKey(instrumentId);
     return { ...prefs.micSettings[key] };
   }
 
   function saveMicSettings(instrumentId, micPatch = {}) {
     const current = loadPreferences();
-    const key = instrumentId === 'saxophone' ? 'saxophone' : 'strings';
+    const key = getMicProfileKey(instrumentId);
     return savePreferences({
       micSettings: {
         ...current.micSettings,

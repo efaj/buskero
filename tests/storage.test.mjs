@@ -224,4 +224,26 @@ test('localStore isolates micSettings per instrument and migrates legacy flat ca
     rmsThreshold: 0.016,
     roomFilterEnabled: false,
   });
+
+  // Concertina mic profile + sub-instrument preset/solver/polyphony stay isolated and clamped
+  const cPrefs = store.savePreferences({
+    instrumentId: 'concertina',
+    concertinaPreset: '30_cg_jeffries',
+    concertinaSolverMode: 'trad_flow',
+    concertinaPolyphonyMode: 'accompaniment_guides',
+    clarityThreshold: 0.86,
+    tuningOffsetCents: 12,
+  });
+  assert.equal(cPrefs.instrumentId, 'concertina');
+  assert.equal(cPrefs.concertinaPreset, '30_cg_jeffries');
+  assert.equal(cPrefs.concertinaSolverMode, 'trad_flow');
+  assert.equal(cPrefs.concertinaPolyphonyMode, 'accompaniment_guides');
+  assert.equal(store.getMicSettings('concertina').clarityThreshold, 0.86);
+  assert.equal(store.getMicSettings('concertina').tuningOffsetCents, 12);
+  assert.deepEqual(store.getMicSettings('strings'), DEFAULT_MIC_SETTINGS);
+  assert.equal(
+    store.savePreferences({ concertinaPreset: 'bad', clarityThreshold: 2.0 }).concertinaPreset,
+    '30_cg_wheatstone',
+  );
+  assert.equal(store.getMicSettings('concertina').clarityThreshold, 0.92);
 });
