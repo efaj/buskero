@@ -236,3 +236,214 @@ function checkMonophonicPeriodicity(buffer, sampleRate, topCandidates) {
   }
   return bestConf >= 0.93 ? bestMidi : null;
 }
+
+/**
+ * Experimental zero-dependency polyphonic pitch detector tailored for acoustic
+ * Anglo Concertina free-reed chords (`h1..h12` formant comb, trimmed lower-half
+ * noise whitening, subharmonic dominance suppression, and octave-safe subtraction).
+ * @param {Float32Array} buffer
+ * @param {number} sampleRate
+ * @param {object} [options]
+ */
+export function detectPolyphonicReeds(buffer, sampleRate, options = {}) {
+  if (!buffer || buffer.length < 1024 || !sampleRate) return [];
+
+  const rmsThreshold = Math.max(0.012, Number(options.rmsThreshold ?? 0.012) || 0.012);
+  const tuningOffsetCents = Math.max(-100, Math.min(100, Number(options.tuningOffsetCents ?? 0) || 0));
+  const midiOffsets = options.midiOffsets ?? null;
+  const weights =
+    Array.isArray(options.harmonicWeights) && options.harmonicWeights.length === REED_WEIGHTS.length
+      ? options.harmonicWeights
+      : REED_WEIGHTS;
+  const maxNotes = Math.max(1, Math.min(6, Math.round(Number(options.maxNotes ?? 4) || 4)));
+  const minMidi = options.minMidi ?? 48;
+  const maxMidi = options.maxMidi ?? 96;
+
+  let sumSq = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    const s = buffer[i];
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / buffer.length);
+  if (rms < rmsThreshold) return [];
+
+  const { origClean, residual, noiseFloor, globalPeak, df } = computeSpectrum(buffer, sampleRate);
+  if (globalPeak <= 1e-4) return [];
+
+  let yinMonoMidi = null;
+  let yinHighConf = false;
+  if (options.yinPitch !== undefined) {
+    const yin = options.yinPitch;
+    if (yin && yin.confidence >= 0.93 && yin.nearestMidi >= minMidi && yin.nearestMidi <= maxMidi) {
+      yinMonoMidi = yin.nearestMidi;
+      yinHighConf = yin.confidence >= 0.96;
+    }
+  }
+
+  const selected = [];
+  const used = new Set();
+  let firstSalience = 0;
+
+  for (let iter = 0; iter < maxNotes; iter += 1) {
+    const cands = [];
+    for (let midi = minMidi; midi <= maxMidi; midi += 1) {
+      if (used.has(midi)) continue;
+      if (yinMonoMidi !== null) {
+        if (iter === 0 && yinHighConf && midi !== yinMonoMidi && Math.abs(midi - yinMonoMidi) !== 12) continue;
+        if (iter > 0 && Math.abs(midi - yinMonoMidi) !== 12) continue;
+      }
+
+      const rawNoteOffset = midiOffsets ? midiOffsets[midi] : undefined;
+      const noteOffsetCents = Number.isFinite(Number(rawNoteOffset)) ? Number(rawNoteOffset) : tuningOffsetCents;
+      const expectedF0 = 440 * 2 ** ((midi - 69 + noteOffsetCents / 100) / 12);
+      const p1Res = peakAround(residual, expectedF0, df, 48);
+      const hasLowerOctaveSelected = used.has(midi - 12);
+      const isYinPrimary = iter === 0 && yinHighConf && midi === yinMonoMidi;
+      const snrMin = isYinPrimary ? 2.0 : midi >= 84 ? 7.5 : midi <= 55 ? 6.0 : 4.2;
+      const minPeakFrac = isYinPrimary ? 0.005 : hasLowerOctaveSelected ? 0.01 : 0.025;
+      if (p1Res.val < globalPeak * minPeakFrac || p1Res.val < noiseFloor[p1Res.k] * snrMin) continue;
+
+      const f0 = refineBin(residual, p1Res.k, df);
+      const rawMidiFloat = 69 + 12 * Math.log2(f0 / 440);
+      const midiFloat = rawMidiFloat - noteOffsetCents / 100;
+      const centsOff = Math.round((midiFloat - midi) * 100);
+      if (Math.abs(centsOff) > 48) continue;
+
+      const resAmps = new Float64Array(12);
+      const origAmps = new Float64Array(12);
+      resAmps[0] = p1Res.val;
+      origAmps[0] = peakAround(origClean, f0, df, 46).val;
+      let resHarms = 1;
+      let origHarms = 1;
+
+      for (let h = 2; h <= 12; h += 1) {
+        const fh = h * f0;
+        if (fh >= sampleRate * 0.46) break;
+        const pr = peakAround(residual, fh, df, 46);
+        const po = peakAround(origClean, fh, df, 46);
+        resAmps[h - 1] = pr.val;
+        origAmps[h - 1] = po.val;
+        if (pr.val > noiseFloor[pr.k] * 3.0 && pr.val > globalPeak * 0.01) resHarms += 1;
+        if (po.val > noiseFloor[po.k] * 3.5 && po.val > globalPeak * 0.015) origHarms += 1;
+      }
+
+      if (origHarms < (midi <= 78 ? 3 : 2)) continue;
+      if (midi >= 78 && resHarms < 2) continue;
+      if (
+        midi >= 72 &&
+        midi < 78 &&
+        resHarms < 2 &&
+        !(hasLowerOctaveSelected && origHarms >= 3 && p1Res.val > noiseFloor[p1Res.k] * 4.5)
+      ) {
+        continue;
+      }
+      if (midi < 72 && resHarms < 2 && (origHarms < 4 || p1Res.val < noiseFloor[p1Res.k] * 6.0)) continue;
+
+      const oddOrig = origAmps[0] + origAmps[2] + origAmps[4] + origAmps[6];
+      const evenOrig = origAmps[1] + origAmps[3] + origAmps[5] + origAmps[7];
+      if (oddOrig < evenOrig * 0.25) continue;
+
+      let salience = 0;
+      for (let h = 0; h < weights.length; h += 1) {
+        salience += (resAmps[h] + (h >= 1 ? origAmps[h] * 0.18 : 0)) * weights[h];
+      }
+      salience *= 1 + Math.min(5, origHarms - 1) * 0.14;
+      if (iter === 0 && yinHighConf && midi === yinMonoMidi && p1Res.val > noiseFloor[p1Res.k] * 4.2) {
+        salience *= 1.35;
+      }
+
+      cands.push({
+        midi,
+        k1: p1Res.k,
+        f0,
+        rawMidiFloat,
+        midiFloat,
+        centsOff,
+        salience,
+        resAmps,
+        origAmps,
+      });
+    }
+
+    if (cands.length === 0) break;
+
+    const byMidi = new Map(cands.map((c) => [c.midi, c]));
+    for (const c of cands) {
+      for (const [semi, mult] of SUBHARMONIC_RATIOS) {
+        const low = byMidi.get(c.midi - semi);
+        if (!low) continue;
+        let unshared = 0;
+        for (let h = 1; h <= 8; h += 1) {
+          if (h % mult !== 0) unshared += low.resAmps[h - 1];
+        }
+        if (unshared > c.resAmps[0] * 0.18) {
+          c.salience *= 0.12;
+        }
+      }
+    }
+
+    cands.sort((a, b) => b.salience - a.salience);
+    const best = cands[0];
+    if (iter === 0) {
+      firstSalience = best.salience;
+      if (options.yinPitch === undefined) {
+        yinMonoMidi = checkMonophonicPeriodicity(buffer, sampleRate, cands.slice(0, 3));
+      }
+    } else if (best.salience < firstSalience * 0.1) {
+      break;
+    }
+
+    const snr = best.resAmps[0] / Math.max(1e-6, best.resAmps[0] + noiseFloor[best.k1] * 2.0);
+    const confidence = Math.max(0.45, Math.min(0.99, snr));
+
+    used.add(best.midi);
+    selected.push({
+      midi: best.midi,
+      nearestMidi: best.midi,
+      noteName: midiToNoteName(best.midi),
+      frequencyHz: best.f0,
+      rawMidiFloat: best.rawMidiFloat,
+      midiFloat: best.midiFloat,
+      centsOff: best.centsOff,
+      confidence,
+    });
+
+    const oddSum = best.origAmps[0] + best.origAmps[2] + best.origAmps[4] + 1e-9;
+    const evenSum = best.origAmps[1] + best.origAmps[3] + best.origAmps[5];
+    const minH2Ratio = best.midi <= 67 ? 0.72 : 1.38;
+    const capH2 = best.origAmps[0] * (best.midi <= 67 ? 0.7 : 1.35);
+    const hasOctaveEvidence =
+      best.origAmps[1] > best.origAmps[0] * minH2Ratio &&
+      (evenSum / oddSum > 0.72 || best.origAmps[5] > (best.origAmps[4] + best.origAmps[6]) * 0.85);
+
+    for (let h = 1; h <= 14; h += 1) {
+      const fh = h * best.f0;
+      if (fh >= sampleRate * 0.46) break;
+      const kc = Math.round(fh / df);
+      const r = Math.max(3, Math.ceil((fh * 0.032) / df));
+      const lo = Math.max(2, kc - r);
+      const hi = Math.min(HALF_BINS, kc + r);
+      let pk = 0;
+      for (let b = lo; b <= hi; b += 1) {
+        if (residual[b] > pk) pk = residual[b];
+      }
+      if (pk <= 0) continue;
+
+      let cap = Infinity;
+      if (hasOctaveEvidence && h % 2 === 0 && h <= 12) {
+        if (h === 2) {
+          cap = Math.min(capH2, pk * 0.6);
+        } else {
+          cap = ((best.origAmps[h - 2] ?? 0) + (best.origAmps[h] ?? 0)) * 0.62;
+        }
+      }
+      const scale = Math.min(1, cap / pk);
+      for (let b = lo; b <= hi; b += 1) {
+        residual[b] = Math.max(0, residual[b] * (1 - scale));
+      }
+    }
+  }
+
+  selected.sort((a, b) => a.midi - b.midi);
+  return selected;
+}
