@@ -577,3 +577,196 @@ export function computePianoLatencyOffsetMs(tapDeltasMs = []) {
   const clamped = Math.max(-150, Math.min(150, Math.round(-medianDelay / 2) * 2));
   return clamped;
 }
+
+export function buildAndMergeCalibrationProfile({
+  instrumentId,
+  presetKey,
+  concertinaPreset = '30_cg_wheatstone',
+  existingProfile = null,
+  ambientResult = null,
+  noteResults = [],
+  pianoResult = null,
+}) {
+  const prev = existingProfile && existingProfile.presetKey === presetKey ? existingProfile : null;
+
+  if (instrumentId === 'piano') {
+    const prevRange = prev?.pianoRange;
+    let pianoRange = prevRange ?? null;
+    if (pianoResult?.lowestMidi !== undefined && pianoResult?.highestMidi !== undefined) {
+      const a = Math.round(pianoResult.lowestMidi);
+      const b = Math.round(pianoResult.highestMidi);
+      const lo = Math.max(21, Math.min(a, b));
+      const hi = Math.min(108, Math.max(a, b));
+      if (hi - lo >= 12) {
+        pianoRange = { minKey: lo, maxKey: hi };
+      }
+    }
+    const latencyOffsetMs =
+      pianoResult && Array.isArray(pianoResult.tapDeltasMs) && pianoResult.tapDeltasMs.length > 0
+        ? computePianoLatencyOffsetMs(pianoResult.tapDeltasMs)
+        : (pianoResult?.latencyOffsetMs ?? prev?.latencyOffsetMs ?? 0);
+
+    return sanitizeCalibrationProfile({
+      version: 1,
+      instrumentId: 'piano',
+      presetKey,
+      updatedAt: Date.now(),
+      globalOffsetCents: 0,
+      pianoRange,
+      latencyOffsetMs,
+    });
+  }
+
+  const reedOffsetsCents = { ...(prev?.reedOffsetsCents ?? {}) };
+  const stringOffsetsCents = { ...(prev?.stringOffsetsCents ?? {}) };
+  let noteOffsetsCents = { ...(prev?.noteOffsetsCents ?? {}) };
+  let clippedCount = 0;
+
+  const harmonicSamples = [];
+  for (const res of noteResults) {
+    if (!res?.accepted) continue;
+    if (res.clipped) clippedCount += 1;
+    if (res.reedKey) {
+      reedOffsetsCents[res.reedKey] = res.centsOff;
+    }
+    if (res.stringId) {
+      stringOffsetsCents[res.stringId] = res.centsOff;
+    }
+    if (Number.isFinite(res.expectedMidi)) {
+      noteOffsetsCents[res.expectedMidi] = res.centsOff;
+    }
+    if (Array.isArray(res.harmonicProfile) && res.harmonicProfile.length === 8) {
+      harmonicSamples.push(res.harmonicProfile);
+    }
+  }
+
+  const detunedNotes = [];
+
+  if (instrumentId === 'concertina') {
+    const preset = getConcertinaPreset(concertinaPreset);
+    const reedValues = Object.values(reedOffsetsCents).map(Number).filter(Number.isFinite);
+    const globalOffsetCents = Math.round(computeMedian(reedValues));
+
+    // Group calibrated reeds by MIDI so duplicate buttons blend cleanly (Home row preferred if present)
+    const byMidi = new Map();
+    for (const [reedKey, offset] of Object.entries(reedOffsetsCents)) {
+      const [rowId, colId, dir] = reedKey.split(':');
+      const row = preset.rows.find((r) => r.id === rowId);
+      if (!row) continue;
+      const colIdx = CONCERTINA_COLUMNS.findIndex((c) => c.id === colId);
+      if (colIdx < 0) continue;
+      const midi = row[dir]?.[colIdx];
+      if (!Number.isFinite(midi)) continue;
+      if (!byMidi.has(midi)) byMidi.set(midi, []);
+      byMidi.get(midi).push({ rowId, reedKey, midi, centsOff: Number(offset) });
+      if (Math.abs(Number(offset)) > 35) {
+        detunedNotes.push({
+          stepId: `reed:${reedKey}`,
+          label: `${row.shortLabel} ${colId} ${dir === 'push' ? 'Push' : 'Pull'} (${midiToConcertinaNoteName(midi)})`,
+          midi,
+          centsOff: Math.round(Number(offset)),
+        });
+      }
+    }
+
+    noteOffsetsCents = {};
+    for (const [midi, entries] of byMidi.entries()) {
+      const homeEntries = entries.filter((e) => e.rowId === 'home');
+      const chosen = homeEntries.length > 0 ? homeEntries : entries;
+      noteOffsetsCents[midi] = Number(computeMedian(chosen.map((e) => e.centsOff)).toFixed(1));
+    }
+
+    let harmonicWeights = prev?.harmonicWeights ?? null;
+    if (harmonicSamples.length > 0) {
+      const avgProfile = new Array(8).fill(0);
+      for (const vec of harmonicSamples) {
+        for (let h = 0; h < 8; h += 1) avgProfile[h] += vec[h];
+      }
+      for (let h = 0; h < 8; h += 1) avgProfile[h] /= harmonicSamples.length;
+      // Blend acoustic shape cleanly around baseline comb weights
+      harmonicWeights = BASELINE_REED_WEIGHTS.map((baseW, h) => {
+        const blended = 0.65 * baseW + 0.35 * (0.45 + avgProfile[h] * 0.75);
+        return Number(Math.max(0.25, Math.min(1.25, blended)).toFixed(3));
+      });
+    }
+
+    detunedNotes.sort((a, b) => Math.abs(b.centsOff) - Math.abs(a.centsOff));
+
+    return sanitizeCalibrationProfile({
+      version: 1,
+      instrumentId: 'concertina',
+      presetKey,
+      updatedAt: Date.now(),
+      globalOffsetCents,
+      ambientRms: ambientResult?.ambientRms ?? prev?.ambientRms ?? null,
+      recommendedRmsThreshold: ambientResult?.recommendedRmsThreshold ?? prev?.recommendedRmsThreshold ?? null,
+      noteOffsetsCents,
+      reedOffsetsCents,
+      harmonicWeights,
+      detunedNotes,
+      clippedCount,
+    });
+  }
+
+  // Strings & Saxophone: merge anchor notes and fit smooth piecewise-linear register curve across [21..108]
+  const anchorsMap = new Map();
+  if (prev?.noteOffsetsCents && instrumentId === 'strings') {
+    const preset = STRINGS_PRESETS[presetKey.split(':')[1]] ?? STRINGS_PRESETS.violin_4;
+    for (const str of preset.strings) {
+      if (stringOffsetsCents[str.id] !== undefined) {
+        anchorsMap.set(str.openMidi, Number(stringOffsetsCents[str.id]));
+      }
+    }
+  } else if (prev?.noteOffsetsCents && instrumentId === 'saxophone') {
+    const transKey = presetKey.split(':')[1] || 'alto_eb';
+    const transposition = SAX_TRANSPOSITIONS[transKey] ?? SAX_TRANSPOSITIONS.alto_eb;
+    for (const def of SAX_SWEEP_DEFS) {
+      const concertMidi = def.writtenMidi - transposition.writtenOffset;
+      const prevVal = prev.noteOffsetsCents[concertMidi] ?? prev.noteOffsetsCents[String(concertMidi)];
+      if (Number.isFinite(Number(prevVal))) {
+        anchorsMap.set(concertMidi, Number(prevVal));
+      }
+    }
+  }
+  for (const res of noteResults) {
+    if (res?.accepted && Number.isFinite(res.expectedMidi)) {
+      anchorsMap.set(res.expectedMidi, res.centsOff);
+    }
+  }
+  if (anchorsMap.size === 0 && prev?.noteOffsetsCents) {
+    for (const [m, c] of Object.entries(prev.noteOffsetsCents)) {
+      anchorsMap.set(Number(m), Number(c));
+    }
+  }
+
+  const anchors = Array.from(anchorsMap.entries()).map(([midi, centsOff]) => ({ midi, centsOff }));
+  const fittedOffsets = anchors.length > 0 ? buildPiecewiseMidiOffsets(anchors) : noteOffsetsCents;
+  const anchorVals = anchors.map((a) => a.centsOff);
+  const globalOffsetCents = Math.round(computeMedian(anchorVals));
+
+  for (const a of anchors) {
+    if (Math.abs(a.centsOff) > 35) {
+      detunedNotes.push({
+        stepId: `${instrumentId}:${a.midi}`,
+        label: midiToNoteName(a.midi),
+        midi: a.midi,
+        centsOff: Math.round(a.centsOff),
+      });
+    }
+  }
+  detunedNotes.sort((a, b) => Math.abs(b.centsOff) - Math.abs(a.centsOff));
+
+  return sanitizeCalibrationProfile({
+    version: 1,
+    instrumentId,
+    presetKey,
+    updatedAt: Date.now(),
+    globalOffsetCents,
+    ambientRms: ambientResult?.ambientRms ?? prev?.ambientRms ?? null,
+    recommendedRmsThreshold: ambientResult?.recommendedRmsThreshold ?? prev?.recommendedRmsThreshold ?? null,
+    noteOffsetsCents: fittedOffsets,
+    stringOffsetsCents: instrumentId === 'strings' ? stringOffsetsCents : {},
+    detunedNotes,
+    clippedCount,
+  });
+}
