@@ -505,6 +505,189 @@ async function handleCalibrationRawAudioChunk(ctx, chunk, sampleRate) {
   renderCalibrationActiveStep(ctx, session);
 }
 
+function handleCalibrationMidiEvent(ctx, ev) {
+  const { els, state } = ctx;
+  const session = state.calibrationSession;
+  if (session?.instrumentId !== 'piano' || ev.type !== 'noteOn') return;
+  const step = session.steps[session.activeIndex];
+  if (!step) return;
+
+  if (step.kind === 'midi_key') {
+    const noteName = midiToNoteName(ev.midi);
+    if (step.role === 'lowest') {
+      session.pianoResult.lowestMidi = ev.midi;
+      els.calibrationStepFeedback.textContent = `✓ Lowest key set to ${noteName} (MIDI ${ev.midi})`;
+    } else {
+      session.pianoResult.highestMidi = ev.midi;
+      els.calibrationStepFeedback.textContent = `✓ Highest key set to ${noteName} (MIDI ${ev.midi})`;
+    }
+    els.calibrationProcessBtn.disabled = false;
+    advanceCalibrationToNextStep(ctx, session);
+    return;
+  }
+
+  if (step.kind === 'tap_latency' && session.tapClickSchedule) {
+    const tapPerf = performance.now();
+    const { clickPerfTimes, countIn } = session.tapClickSchedule;
+    let bestDelta = Infinity;
+    for (let i = countIn; i < clickPerfTimes.length; i += 1) {
+      const delta = tapPerf - clickPerfTimes[i];
+      if (Math.abs(delta) < Math.abs(bestDelta)) {
+        bestDelta = delta;
+      }
+    }
+    if (Math.abs(bestDelta) <= 280) {
+      session.pianoResult.tapDeltasMs.push(bestDelta);
+      els.calibrationStepFeedback.textContent = `Recorded tap ${session.pianoResult.tapDeltasMs.length}/6 (${Math.round(bestDelta)} ms)`;
+      els.calibrationProcessBtn.disabled = false;
+      renderCalibrationStepStrip(ctx, session);
+    }
+  }
+}
+
+async function processAndSaveGuidedCalibration(ctx) {
+  const {
+    applyTuningOffsetCents,
+    calibrationScratch,
+    els,
+    game,
+    getMicInstrumentKey,
+    isMicInstrument,
+    localStore,
+    mic,
+    persistCurrentSongSettings,
+    rebuildChartFromCurrentSong,
+    state,
+    syncActiveCalibrationProfile,
+    updateRangeProgressFallback,
+  } = ctx;
+
+  const session = state.calibrationSession;
+  if (!session) return;
+
+  els.calibrationProcessBtn.disabled = true;
+  let profile = null;
+
+  try {
+    let targetPresetKey = session.presetKey;
+    if (session.instrumentId === 'saxophone' && session.detectedSaxTransposition) {
+      state.saxTransposition = session.detectedSaxTransposition;
+      els.saxTranspositionSelect.value = session.detectedSaxTransposition;
+      localStore.savePreferences({ saxTransposition: session.detectedSaxTransposition });
+      targetPresetKey = getCalibrationPresetKey('saxophone', { saxTransposition: session.detectedSaxTransposition });
+      session.presetKey = targetPresetKey;
+      session.existingProfile = localStore.getCalibrationProfile(targetPresetKey);
+    }
+
+    profile = buildAndMergeCalibrationProfile({
+      instrumentId: session.instrumentId,
+      presetKey: targetPresetKey,
+      concertinaPreset: session.concertinaPreset,
+      existingProfile: session.existingProfile,
+      ambientResult: session.ambientResult,
+      noteResults: Array.from(session.noteResults.values()),
+      pianoResult: session.pianoResult,
+    });
+
+    localStore.saveCalibrationProfile(targetPresetKey, profile);
+
+    if (isMicInstrument(session.instrumentId)) {
+      const micKey = getMicInstrumentKey(session.instrumentId);
+      const nextPatch = { tuningOffsetCents: profile.globalOffsetCents };
+      if (profile.recommendedRmsThreshold !== null) {
+        nextPatch.rmsThreshold = profile.recommendedRmsThreshold;
+      }
+      localStore.saveMicSettings(micKey, nextPatch);
+      state.micSettings[micKey] = { ...state.micSettings[micKey], ...nextPatch };
+      state.tuningOffsetCents = nextPatch.tuningOffsetCents;
+      if (nextPatch.rmsThreshold !== undefined) {
+        state.rmsThreshold = nextPatch.rmsThreshold;
+      }
+      applyTuningOffsetCents(nextPatch.tuningOffsetCents, { persist: true, instrumentId: session.instrumentId });
+      if (nextPatch.rmsThreshold !== undefined) {
+        els.gateSlider.value = String(Math.round(state.rmsThreshold * 1000));
+        els.gateOutput.textContent = state.rmsThreshold.toFixed(3);
+        mic.setCalibration({ rmsThreshold: state.rmsThreshold });
+        updateRangeProgressFallback(els.gateSlider);
+      }
+    } else if (session.instrumentId === 'piano') {
+      if (profile.latencyOffsetMs !== null && profile.latencyOffsetMs !== undefined) {
+        els.latencySlider.value = String(profile.latencyOffsetMs);
+        els.latencyOutput.textContent = `${profile.latencyOffsetMs} ms`;
+        game.setLatencyOffsetMs(profile.latencyOffsetMs);
+        localStore.savePreferences({ latencyOffsetMs: profile.latencyOffsetMs });
+        updateRangeProgressFallback(els.latencySlider);
+      }
+    }
+
+    syncActiveCalibrationProfile();
+    if (session.instrumentId === 'piano' || session.instrumentId === 'saxophone') {
+      if (state.parsedMidi) {
+        if (session.instrumentId === 'saxophone') {
+          const track = state.parsedMidi.tracks[state.leadTrackIndex];
+          state.octaveShift = autoFitSaxOctave(track?.notes ?? [], state.saxTransposition);
+          persistCurrentSongSettings();
+        }
+        rebuildChartFromCurrentSong();
+      }
+    }
+  } finally {
+    await calibrationScratch.purgeAllRecordings();
+    mic.setCalibration({ captureRawAudio: false });
+  }
+
+  const scratchSummary = await calibrationScratch.getScratchSummary();
+  els.calibrationScratchBadge.textContent = `✓ Temp recordings deleted (${scratchSummary.totalBytes} B retained)`;
+
+  const statsParts = [];
+  if (session.instrumentId === 'piano') {
+    if (profile.pianoRange) {
+      statsParts.push(
+        `Keyboard framed ${midiToNoteName(profile.pianoRange.minKey)}–${midiToNoteName(profile.pianoRange.maxKey)}`,
+      );
+    }
+    if (profile.latencyOffsetMs !== null) {
+      statsParts.push(`Audio latency ${profile.latencyOffsetMs} ms`);
+    }
+  } else {
+    const sign = profile.globalOffsetCents >= 0 ? '+' : '';
+    const count =
+      session.instrumentId === 'concertina'
+        ? Object.keys(profile.reedOffsetsCents ?? {}).length
+        : session.instrumentId === 'strings'
+          ? Object.keys(profile.stringOffsetsCents ?? {}).length
+          : 5;
+    statsParts.push(`${count} calibrated point(s) · median ${sign}${profile.globalOffsetCents}¢`);
+    if (profile.recommendedRmsThreshold !== null) {
+      statsParts.push(`Mic gate ${profile.recommendedRmsThreshold.toFixed(3)} RMS`);
+    }
+    if (profile.clippedCount > 0) {
+      statsParts.push(`${profile.clippedCount} clipped take(s) kept out of tone template`);
+    }
+  }
+  els.calibrationSummaryStats.textContent = statsParts.join(' · ') || 'Calibration saved.';
+
+  const detuned = profile.detunedNotes ?? [];
+  els.calibrationDetunedWrap.hidden = detuned.length === 0;
+  if (detuned.length > 0) {
+    const items = detuned.slice(0, 12).map((item) => {
+      const frag = els.calibrationDetunedItemTemplate.content.cloneNode(true);
+      const li = frag.querySelector('.calibration-detuned-item');
+      li.querySelector('[data-slot="name"]').textContent = item.label;
+      li.querySelector('[data-slot="cents"]').textContent = `${item.centsOff >= 0 ? '+' : ''}${item.centsOff}¢`;
+      return li;
+    });
+    els.calibrationDetunedList.replaceChildren(...items);
+  } else {
+    els.calibrationDetunedList.replaceChildren();
+  }
+
+  els.calibrationSummaryCard.hidden = false;
+  session.existingProfile = profile;
+  renderCalibrationRowBar(ctx, session);
+  renderCalibrationStepStrip(ctx, session);
+}
+
 function teardownGuidedCalibrationSession(ctx) {
   const { calibrationScratch, mic, midiInput, state } = ctx;
   const session = state.calibrationSession;
