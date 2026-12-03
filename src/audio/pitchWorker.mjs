@@ -1,6 +1,8 @@
 import { applyCalibrationToPitch } from './pitchCalibration.mjs';
 import { detectPitchYIN } from './pitchDetector.mjs';
-import { detectPolyphonicReeds } from './polyphonicDetector.mjs';
+import { createPolyphonicTracker, detectPolyphonicMultiRes } from './polyphonicDetector.mjs';
+
+const LONG_WINDOW_SAMPLES = 8192;
 
 let rmsThreshold = 0.012;
 let tuningOffsetCents = 0;
@@ -8,8 +10,15 @@ let clarityThreshold = 0;
 let polyphonicEnabled = false;
 let calibrationOffsets = null;
 let harmonicWeights = null;
+let polyphonicSpec = null;
+let expectedTargets = null;
 let captureRawAudio = false;
 let workletPort = null;
+
+const polyHistory = new Float32Array(LONG_WINDOW_SAMPLES);
+let polyHistoryFilled = 0;
+let prevPolyRms = 0;
+const polyTracker = createPolyphonicTracker();
 
 function computeRms(buffer) {
   let sumSq = 0;
@@ -19,10 +28,25 @@ function computeRms(buffer) {
   return Math.sqrt(sumSq / Math.max(1, buffer.length));
 }
 
+function appendPolyHistory(frame, hopSamples) {
+  const hop = Math.min(LONG_WINDOW_SAMPLES, Math.max(1, Math.round(Number(hopSamples) || frame.length)));
+  if (hop >= LONG_WINDOW_SAMPLES) {
+    polyHistory.set(frame.subarray(frame.length - LONG_WINDOW_SAMPLES));
+    polyHistoryFilled = LONG_WINDOW_SAMPLES;
+    return;
+  }
+  const srcStart = Math.max(0, frame.length - hop);
+  const copyLen = frame.length - srcStart;
+  polyHistory.copyWithin(0, copyLen);
+  polyHistory.set(frame.subarray(srcStart), LONG_WINDOW_SAMPLES - copyLen);
+  polyHistoryFilled = Math.min(LONG_WINDOW_SAMPLES, polyHistoryFilled + copyLen);
+}
+
 function handleFrame(payload) {
-  const { frame, sampleRate, audioTime } = payload ?? {};
+  const { frame, sampleRate, audioTime, hopSamples } = payload ?? {};
   if (!frame || !sampleRate) return;
 
+  appendPolyHistory(frame, hopSamples);
   const rms = computeRms(frame);
   const uncalibratedPitch = detectPitchYIN(frame, sampleRate, {
     rmsThreshold,
@@ -34,14 +58,24 @@ function handleFrame(payload) {
 
   if (polyphonicEnabled) {
     const effectiveClarity = clarityThreshold > 0 ? clarityThreshold : 0.55;
-    const polyPitches = detectPolyphonicReeds(frame, sampleRate, {
+    const longBuf = polyHistoryFilled >= LONG_WINDOW_SAMPLES ? polyHistory : frame;
+    const shortBuf = frame.subarray(Math.max(0, frame.length - 2048));
+    const isSharpOnset = prevPolyRms > 0 && rms > prevPolyRms * 1.65;
+    prevPolyRms = rms;
+
+    const rawPoly = detectPolyphonicMultiRes(longBuf, shortBuf, sampleRate, {
       rmsThreshold,
       tuningOffsetCents,
       midiOffsets: calibrationOffsets,
       harmonicWeights,
+      constraintSpec: polyphonicSpec,
+      expectedTargets,
       clarityThreshold: effectiveClarity,
       yinPitch: calibratedPitch,
+      isSharpOnset,
     });
+    const polyPitches = polyTracker.update(rawPoly, rms, { rmsThreshold });
+
     if (polyPitches.length > 0) {
       if (!pitch || !polyPitches.some((p) => p.midi === pitch.nearestMidi)) {
         const primary = polyPitches.reduce(
@@ -54,7 +88,7 @@ function handleFrame(payload) {
         };
       }
       pitch.detectedPitches = polyPitches;
-    } else if (pitch && pitch.confidence >= Math.max(0.85, effectiveClarity)) {
+    } else if (polyphonicSpec?.maxVoices === 1 && pitch && pitch.confidence >= Math.max(0.88, effectiveClarity)) {
       pitch.detectedPitches = [
         {
           midi: pitch.nearestMidi,
@@ -100,6 +134,11 @@ self.onmessage = (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
 
+  if (data.type === 'expectedTargets') {
+    expectedTargets = data.expectedTargets ?? null;
+    return;
+  }
+
   if (data.type === 'config') {
     if (data.rmsThreshold !== undefined) {
       rmsThreshold = Number(data.rmsThreshold) || 0.012;
@@ -111,13 +150,28 @@ self.onmessage = (event) => {
       clarityThreshold = Math.max(0, Math.min(0.95, Number(data.clarityThreshold) || 0));
     }
     if (data.polyphonicEnabled !== undefined) {
-      polyphonicEnabled = Boolean(data.polyphonicEnabled);
+      const nextPoly = Boolean(data.polyphonicEnabled);
+      if (nextPoly !== polyphonicEnabled) {
+        polyTracker.reset();
+        prevPolyRms = 0;
+      }
+      polyphonicEnabled = nextPoly;
     }
     if (data.calibrationOffsets !== undefined) {
       calibrationOffsets = data.calibrationOffsets ?? null;
     }
     if (data.harmonicWeights !== undefined) {
       harmonicWeights = Array.isArray(data.harmonicWeights) ? data.harmonicWeights : null;
+    }
+    if (data.polyphonicSpec !== undefined) {
+      const nextSpec = data.polyphonicSpec ?? null;
+      if (nextSpec?.presetId !== polyphonicSpec?.presetId || nextSpec?.mode !== polyphonicSpec?.mode) {
+        polyTracker.reset();
+      }
+      polyphonicSpec = nextSpec;
+    }
+    if (data.expectedTargets !== undefined) {
+      expectedTargets = data.expectedTargets ?? null;
     }
     if (data.captureRawAudio !== undefined) {
       captureRawAudio = Boolean(data.captureRawAudio);
