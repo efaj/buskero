@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='2' y='2' width='24' height='24' rx='7' fill='%230369a1'/%3E%3Cpath d='M9 19V9l10-1.5v10' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round'/%3E%3Ccircle cx='8' cy='19' r='2.2' fill='%23fff'/%3E%3Ccircle cx='18' cy='17.5' r='2.2' fill='%23fff'/%3E%3C/svg%3E">
   <title>Buskero: Arcade loop trainer for sax, strings &amp; MIDI keys</title>
@@ -45,6 +45,7 @@
       </nav>
 
       <div class="header-actions">
+        <button type="button" id="lobby-cast-btn" class="btn secondary btn-sm">📺 Cast Highway</button>
         <button type="button" id="open-legal-btn" class="btn secondary btn-sm">Privacy &amp; Legal</button>
       </div>
     </header>
@@ -352,7 +353,7 @@
                       <label for="latency-slider">Audio Latency Offset</label>
                       <output id="latency-output" for="latency-slider">0 ms</output>
                     </div>
-                    <input type="range" id="latency-slider" min="-150" max="150" step="10" value="0">
+                    <input type="range" id="latency-slider" min="-200" max="400" step="10" value="0">
                   </div>
 
                   <div id="mic-calibration-fields" class="option-group">
@@ -455,7 +456,7 @@
           <dt>Accuracy</dt>
           <dd id="hud-accuracy">100%</dd>
         </div>
-        <div>
+        <div id="hud-best-wrap">
           <dt>Best</dt>
           <dd id="hud-best" title="Personal best for current song, track, instrument &amp; mode">—</dd>
         </div>
@@ -471,10 +472,27 @@
           <span>3D</span>
         </label>
       </div>
+      <div class="hud-cast-actions">
+        <button type="button" id="stage-cast-btn" class="btn secondary btn-sm" title="Cast Highway to Chromecast or TV">📺 Cast</button>
+        <button type="button" id="exit-tv-cast-btn" class="btn secondary btn-sm" hidden>✕ Exit TV Mode</button>
+      </div>
     </div>
 
     <div class="canvas-shell" id="canvas-shell">
       <canvas id="highway-canvas" aria-label="Scrolling instrument fingering highway"></canvas>
+      <div id="cast-sender-placeholder" class="cast-sender-placeholder" hidden>
+        <p class="cast-overlay-title" id="cast-pocket-title">Casting Highway to External Screen</p>
+        <p class="status-pill" data-state="active" id="cast-pocket-status">Connected to External Highway</p>
+        <p class="cast-pocket-pitch" id="cast-pocket-pitch">Mic active — play normally</p>
+        <div class="input-actions">
+          <button type="button" id="cast-show-local-btn" class="btn secondary btn-sm">Show Local Highway</button>
+          <button type="button" id="cast-pocket-stop-btn" class="btn danger-btn btn-sm">Stop Casting</button>
+        </div>
+      </div>
+      <div id="cast-receiver-banner" class="cast-receiver-banner" hidden>
+        <p class="cast-overlay-title">Buskero TV Receiver Ready</p>
+        <p class="helper-note">Start casting from your phone or controller window — incoming highway notes will appear here automatically.</p>
+      </div>
     </div>
   </section>
 
@@ -674,6 +692,77 @@
         </form>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="cast-dialog" closedby="any" aria-labelledby="cast-dialog-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="cast-dialog-title">Cast Highway to TV / Chromecast</h2>
+        <p class="helper-note">Play into your phone or laptop mic while projecting the highway onto a big screen.</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="btn icon-btn" aria-label="Close Cast dialog">✕</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <div class="input-status-row">
+        <p class="status-pill" id="cast-status-pill" role="status">Ready · Not casting</p>
+        <button type="button" id="cast-stop-btn" class="btn danger-btn btn-sm" hidden>Stop Cast</button>
+      </div>
+
+      <section class="legal-section">
+        <h3>Phone → Chromecast (Recommended, Zero Setup)</h3>
+        <p class="helper-note">
+          Pair <strong>Fullscreen Landscape TV Mode</strong> with Android Quick Settings <strong>Cast Screen</strong> (or iOS <strong>Screen Mirroring</strong>) to mirror a clean 16:9 highway to any Chromecast while your phone&rsquo;s microphone stays awake beside your instrument.
+        </p>
+        <div class="input-actions">
+          <button type="button" id="cast-tv-fullscreen-btn" class="btn primary">⛶ Fullscreen Landscape TV Mode</button>
+        </div>
+      </section>
+
+      <section class="legal-section setup-group">
+        <h3>Wireless Second Screen / Receiver Window</h3>
+        <div class="input-actions">
+          <button type="button" id="cast-presentation-btn" class="btn secondary">📡 Cast Highway Only (Presentation API)</button>
+          <button type="button" id="cast-window-btn" class="btn secondary">🗗 Open Receiver Window</button>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="cast-dim-local-checkbox" checked>
+          <span>Pocket Controller mode: pause local highway rendering while casting to external screen</span>
+        </label>
+        <details class="sub-disclosure" id="cast-app-id-details">
+          <summary>Chromecast Receiver App ID (Optional)</summary>
+          <div class="disclosure-body">
+            <label class="field-label" for="cast-app-id-input">Registered Google Cast App ID</label>
+            <input
+              type="text"
+              id="cast-app-id-input"
+              class="text-control"
+              placeholder="Optional Cast App ID (e.g. EF1A139F)"
+              maxlength="16"
+              autocorrect="off"
+              autocapitalize="characters"
+              spellcheck="false"
+            >
+            <p class="helper-note">Leave blank to use browser tab/screen casting or a local <code>?receiver=1</code> Presentation display. If you host Buskero with a registered Google Cast Web Receiver App ID, enter it here to advertise <code>cast:&lt;APP_ID&gt;</code>.</p>
+          </div>
+        </details>
+      </section>
+
+      <section class="legal-section setup-group">
+        <h3>TV / Cast Display Latency</h3>
+        <div class="slider-row">
+          <div class="slider-head">
+            <label for="cast-latency-slider">Audio / Display Sync Offset (synced with Calibration)</label>
+            <output id="cast-latency-output" for="cast-latency-slider">0 ms</output>
+          </div>
+          <input type="range" id="cast-latency-slider" min="-200" max="400" step="10" value="0">
+        </div>
+      </section>
+    </div>
+    <form method="dialog" class="dialog-footer">
+      <button type="submit" class="btn primary" autofocus>Done</button>
+    </form>
   </dialog>
 
   <template id="calibration-step-pill-template">
