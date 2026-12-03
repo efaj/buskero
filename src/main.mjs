@@ -2089,6 +2089,63 @@ function bindEvents() {
     game.seek(targetSec);
     synth.resetSchedule(game.songTime);
     syncTransportUI();
+    publishCastFrameNow({ force: true });
+  });
+
+  const openCastModal = () => {
+    if (castController) syncCastUI(castController.getState());
+    els.castDialog.showModal();
+  };
+  els.lobbyCastBtn.addEventListener('click', openCastModal);
+  els.stageCastBtn.addEventListener('click', openCastModal);
+  els.exitTvCastBtn.addEventListener('click', () => castController?.stopCast());
+  els.castStopBtn.addEventListener('click', () => castController?.stopCast());
+  els.castPocketStopBtn.addEventListener('click', () => castController?.stopCast());
+  els.castShowLocalBtn.addEventListener('click', () => {
+    state.castDimLocalStage = false;
+    els.castDimLocalCheckbox.checked = false;
+    localStore.savePreferences({ castDimLocalStage: false });
+    syncSenderCastPlaceholder();
+  });
+
+  els.castTvFullscreenBtn.addEventListener('click', async () => {
+    if (!castController) return;
+    const entering = castController.getState().mode !== 'tv_fullscreen';
+    if (entering && state.screen === 'lobby' && state.parsedMidi) {
+      await enterGameplayStage({ autoPlay: false });
+    }
+    await castController.toggleTvFullscreen(els.stageScreen);
+    if (els.castDialog.open) els.castDialog.close();
+  });
+
+  els.castPresentationBtn.addEventListener('click', async () => {
+    if (!castController) return;
+    await castController.startPresentationCast({ castAppId: state.castReceiverAppId });
+    publishCurrentCastChart();
+    publishCastFrameNow({ force: true });
+  });
+
+  els.castWindowBtn.addEventListener('click', async () => {
+    if (!castController) return;
+    await castController.openReceiverWindow();
+    publishCurrentCastChart();
+    publishCastFrameNow({ force: true });
+  });
+
+  els.castDimLocalCheckbox.addEventListener('change', () => {
+    state.castDimLocalStage = els.castDimLocalCheckbox.checked;
+    localStore.savePreferences({ castDimLocalStage: state.castDimLocalStage });
+    syncSenderCastPlaceholder();
+  });
+
+  els.castAppIdInput.addEventListener('input', () => {
+    const saved = localStore.savePreferences({ castReceiverAppId: els.castAppIdInput.value });
+    state.castReceiverAppId = saved.castReceiverAppId;
+    castController?.syncDefaultRequest(state.castReceiverAppId);
+  });
+
+  els.castLatencySlider.addEventListener('input', () => {
+    syncLatencyOffsetMs(els.castLatencySlider.value);
   });
 
   const openLegalModal = async () => {
@@ -2134,6 +2191,11 @@ function bindEvents() {
     state.playMode = resetPrefs.playMode;
     state.tempoPct = resetPrefs.tempoPct;
     state.lookaheadSec = resetPrefs.lookaheadSec;
+    state.castReceiverAppId = resetPrefs.castReceiverAppId;
+    state.castDimLocalStage = resetPrefs.castDimLocalStage;
+    game.setLatencyOffsetMs(resetPrefs.latencyOffsetMs);
+    castController?.stopCast();
+    castController?.syncDefaultRequest('');
     state.micSettings = {
       strings: { ...resetPrefs.micSettings.strings },
       saxophone: { ...resetPrefs.micSettings.saxophone },
@@ -2446,16 +2508,35 @@ function renderLoop(timestamp) {
 
   if (state.screen === 'stage' && state.highwayConfig) {
     const snap = game.getSnapshot();
-    viewSwitcher.activeRenderer.render({
-      config: state.highwayConfig,
-      notes: game.notes,
-      songTime: snap.songTime,
-      bpm: state.parsedMidi?.bpm ?? 120,
-      activeMidiKeys: midiInput.activeKeys,
-      detectedPitch: state.latestPitch,
-      gameSnapshot: snap,
-      hitEffects: game.hitEffects,
-    });
+    const isPocketController = isExternalCastActive() && state.castDimLocalStage;
+    if (isPocketController) {
+      if (state.latestPitch) {
+        const clipTag =
+          state.latestPitch.clipped || state.latestPitch.detectedPitches?.some((p) => p.clipped) ? ' · ⚠ CLIP' : '';
+        if (Array.isArray(state.latestPitch.detectedPitches) && state.latestPitch.detectedPitches.length > 1) {
+          els.castPocketPitch.textContent = `${state.latestPitch.detectedPitches
+            .slice(0, 4)
+            .map((p) => p.noteName)
+            .join(' + ')}${clipTag}`;
+        } else {
+          const sign = state.latestPitch.centsOff >= 0 ? '+' : '';
+          els.castPocketPitch.textContent = `${state.latestPitch.noteName} (${sign}${state.latestPitch.centsOff}¢)${clipTag}`;
+        }
+      } else {
+        els.castPocketPitch.textContent = state.micActive ? 'Mic Listening (quiet)…' : 'Controller Active';
+      }
+    } else {
+      viewSwitcher.activeRenderer.render({
+        config: state.highwayConfig,
+        notes: game.notes,
+        songTime: snap.songTime,
+        bpm: state.parsedMidi?.bpm ?? 120,
+        activeMidiKeys: midiInput.activeKeys,
+        detectedPitch: state.latestPitch,
+        gameSnapshot: snap,
+        hitEffects: game.hitEffects,
+      });
+    }
     syncTransportUI();
   }
 
