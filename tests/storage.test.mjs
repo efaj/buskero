@@ -265,8 +265,16 @@ test('localStore isolates micSettings per instrument and migrates legacy flat ca
     upperTrackIndex: 0,
   });
 
-  const expPrefs = store.savePreferences({ concertinaPolyphonyMode: 'polyphonic_experimental' });
+  const expPrefs = store.savePreferences({
+    concertinaPolyphonyMode: 'polyphonic_experimental',
+    stringsPolyphonyEnabled: true,
+    polyphonicPresetConstraints: false,
+  });
   assert.equal(expPrefs.concertinaPolyphonyMode, 'polyphonic_experimental');
+  assert.equal(expPrefs.stringsPolyphonyEnabled, true);
+  assert.equal(expPrefs.polyphonicPresetConstraints, false);
+  assert.equal(DEFAULT_PREFERENCES.stringsPolyphonyEnabled, false);
+  assert.equal(DEFAULT_PREFERENCES.polyphonicPresetConstraints, true);
 
   assert.notEqual(
     buildScoreKey({ songId: 'wellerman-shanty', leadTrackIndex: 0, instrumentId: 'concertina', playMode: 'realtime' }),

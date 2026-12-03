@@ -60,10 +60,12 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   lookaheadSec: 2.5,
   stringsPreset: 'violin_4',
   stringsPreferFourth: false,
+  stringsPolyphonyEnabled: false,
   saxTransposition: 'alto_eb',
   concertinaPreset: '30_cg_wheatstone',
   concertinaSolverMode: 'beginner',
   concertinaPolyphonyMode: 'monophonic',
+  polyphonicPresetConstraints: true,
   backingVolumePct: 70,
   leadVolumePct: 60,
   leadGuideUserOverride: false,
@@ -211,6 +213,7 @@ export function sanitizePreferences(raw = {}) {
     lookaheadSec: Number(clampNumber(src.lookaheadSec, 1.5, 4.0, DEFAULT_PREFERENCES.lookaheadSec).toFixed(1)),
     stringsPreset: VALID_STRINGS_PRESETS.has(src.stringsPreset) ? src.stringsPreset : DEFAULT_PREFERENCES.stringsPreset,
     stringsPreferFourth: Boolean(src.stringsPreferFourth ?? src.violinPreferFourth),
+    stringsPolyphonyEnabled: Boolean(src.stringsPolyphonyEnabled),
     saxTransposition: VALID_SAX_TRANSPOSITIONS.has(src.saxTransposition)
       ? src.saxTransposition
       : DEFAULT_PREFERENCES.saxTransposition,
@@ -223,6 +226,8 @@ export function sanitizePreferences(raw = {}) {
     concertinaPolyphonyMode: VALID_CONCERTINA_POLYPHONY_MODES.has(src.concertinaPolyphonyMode)
       ? src.concertinaPolyphonyMode
       : DEFAULT_PREFERENCES.concertinaPolyphonyMode,
+    polyphonicPresetConstraints:
+      src.polyphonicPresetConstraints !== undefined ? Boolean(src.polyphonicPresetConstraints) : true,
     backingVolumePct: Math.round(clampNumber(src.backingVolumePct, 0, 100, DEFAULT_PREFERENCES.backingVolumePct)),
     leadVolumePct: Math.round(clampNumber(src.leadVolumePct, 0, 100, DEFAULT_PREFERENCES.leadVolumePct)),
     leadGuideUserOverride: Boolean(src.leadGuideUserOverride),
