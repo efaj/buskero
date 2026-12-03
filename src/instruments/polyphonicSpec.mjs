@@ -126,8 +126,8 @@ export function buildPolyphonicConstraintSpec(options = {}) {
             existing.push({
               midi,
               offsetCents: Number(offsetCents.toFixed(1)),
-              minCents: -52,
-              maxCents: 38,
+              minCents: -58,
+              maxCents: 42,
               reedKeys: [reedKey],
             });
             byMidi.set(midi, existing);

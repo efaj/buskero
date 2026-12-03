@@ -6,6 +6,7 @@ export const DEFAULT_TIMING = {
   saxPerfectCents: 50,
   concertinaPerfectCents: 25,
   concertinaMaxCents: 40,
+  concertinaPolyMinCents: -58,
   concertinaPolyMaxCents: 46,
   maxPitchCents: 50,
   chordClusterSec: 0.035,
@@ -275,6 +276,7 @@ export class GameEngine {
     const customReedOffset = hasCustomReed ? Number(this.reedOffsetsCents[note.reedKey]) || 0 : 0;
 
     if (Array.isArray(pitch.detectedPitches) && pitch.detectedPitches.length > 0) {
+      const polyMinCents = this.instrumentId === 'concertina' ? (this.timing.concertinaPolyMinCents ?? -58) : -maxCents;
       const polyMaxCents = this.instrumentId === 'concertina' ? (this.timing.concertinaPolyMaxCents ?? 46) : maxCents;
       let bestMatch = null;
       for (const entry of pitch.detectedPitches) {
@@ -283,13 +285,13 @@ export class GameEngine {
         let matches = entryMidi === note.targetMidi;
         if (hasCustomReed && Number.isFinite(entry.rawMidiFloat)) {
           const reedCents = Math.round((entry.rawMidiFloat - (note.targetMidi + customReedOffset / 100)) * 100);
-          if (Math.abs(reedCents) <= polyMaxCents) {
+          if (reedCents >= polyMinCents && reedCents <= polyMaxCents) {
             matches = true;
             centsOff = reedCents;
           }
         }
         if (!matches) continue;
-        if (Math.abs(centsOff) <= polyMaxCents) {
+        if (centsOff >= polyMinCents && centsOff <= polyMaxCents) {
           if (!bestMatch || Math.abs(centsOff) < Math.abs(bestMatch.centsOff)) {
             bestMatch = { centsOff };
           }
