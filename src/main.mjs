@@ -5,6 +5,7 @@ import { SynthEngine } from './audio/synthEngine.mjs';
 import { GameEngine } from './game/gameEngine.mjs';
 import { autoFitConcertinaOctave, recommendSplitTracks } from './instruments/concertinaLayout.mjs';
 import { mapTrackNotesToHighway } from './instruments/index.mjs';
+import { buildPolyphonicConstraintSpec } from './instruments/polyphonicSpec.mjs';
 import { autoFitSaxOctave, midiToSaxNoteName } from './instruments/saxophone.mjs';
 import { STRINGS_PRESETS } from './instruments/strings.mjs';
 import { midiToNoteName, parseMidiBuffer, recommendLeadTrack } from './midi/midiParser.mjs';
@@ -42,9 +43,11 @@ const state = {
   stringsPreset: savedPrefs.stringsPreset,
   saxTransposition: savedPrefs.saxTransposition,
   stringsPreferFourth: savedPrefs.stringsPreferFourth,
+  stringsPolyphonyEnabled: savedPrefs.stringsPolyphonyEnabled,
   concertinaPreset: savedPrefs.concertinaPreset,
   concertinaSolverMode: savedPrefs.concertinaSolverMode,
   concertinaPolyphonyMode: savedPrefs.concertinaPolyphonyMode,
+  polyphonicPresetConstraints: savedPrefs.polyphonicPresetConstraints,
   playMode: savedPrefs.playMode,
   tempoPct: savedPrefs.tempoPct,
   lookaheadSec: savedPrefs.lookaheadSec,
@@ -136,6 +139,7 @@ const els = {
   stringsPresetSelect: document.getElementById('strings-preset-select'),
   stringsLegendGrid: document.getElementById('strings-legend-grid'),
   stringsFourthCheckbox: document.getElementById('strings-fourth-finger'),
+  stringsPolyphonyCheckbox: document.getElementById('strings-polyphony-checkbox'),
   stringsCalibrateBtn: document.getElementById('strings-calibrate-btn'),
   stringsResetCalBtn: document.getElementById('strings-reset-cal-btn'),
   stringsCalibrateStatus: document.getElementById('strings-calibrate-status'),
@@ -181,6 +185,8 @@ const els = {
   tuningOffsetSlider: document.getElementById('tuning-offset-slider'),
   tuningOffsetOutput: document.getElementById('tuning-offset-output'),
   tuningOffsetResetBtn: document.getElementById('tuning-offset-reset-btn'),
+  polyphonicConstraintsRow: document.getElementById('polyphonic-constraints-row'),
+  polyphonicConstraintsCheckbox: document.getElementById('polyphonic-constraints-checkbox'),
   roomFilterCheckbox: document.getElementById('room-filter-checkbox'),
   calibrationPitchReadout: document.getElementById('calibration-pitch-readout'),
   micLevelMeter: document.getElementById('mic-level-meter'),
@@ -291,8 +297,32 @@ function isMicInstrument(instrumentId) {
   return instrumentId === 'strings' || instrumentId === 'saxophone' || instrumentId === 'concertina';
 }
 
-function isPolyphonicMicActive(instrumentId = state.instrumentId, polyphonyMode = state.concertinaPolyphonyMode) {
-  return instrumentId === 'concertina' && polyphonyMode === 'polyphonic_experimental';
+function isPolyphonicMicActive(
+  instrumentId = state.instrumentId,
+  polyphonyMode = state.concertinaPolyphonyMode,
+  stringsPolyphonyEnabled = state.stringsPolyphonyEnabled,
+) {
+  if (instrumentId === 'concertina') return polyphonyMode === 'polyphonic_experimental';
+  if (instrumentId === 'strings') return Boolean(stringsPolyphonyEnabled);
+  return false;
+}
+
+function buildCurrentPolyphonicSpec(
+  instrumentId = state.instrumentId,
+  calibrationProfile = state.activeCalibrationProfile,
+  offsets = null,
+) {
+  if (!isMicInstrument(instrumentId)) return null;
+  return buildPolyphonicConstraintSpec({
+    instrumentId,
+    presetConstraintsEnabled: state.polyphonicPresetConstraints,
+    stringsPreset: state.stringsPreset,
+    saxTransposition: state.saxTransposition,
+    concertinaPreset: state.concertinaPreset,
+    calibrationProfile,
+    calibrationOffsets: offsets ?? buildEffectiveMidiOffsets(calibrationProfile, state.tuningOffsetCents),
+    tuningOffsetCents: state.tuningOffsetCents,
+  });
 }
 
 function supportsSplitTrackRouting(instrumentId = state.instrumentId) {
@@ -396,11 +426,13 @@ function syncActiveCalibrationProfile() {
     mic.setCalibration({
       calibrationOffsets: offsets,
       harmonicWeights: profile?.harmonicWeights ?? null,
+      polyphonicSpec: buildCurrentPolyphonicSpec(state.instrumentId, profile, offsets),
     });
   } else {
     mic.setCalibration({
       calibrationOffsets: null,
       harmonicWeights: null,
+      polyphonicSpec: null,
     });
   }
 
@@ -522,13 +554,19 @@ function syncMicProfileForInstrument(instrumentId = state.instrumentId) {
   const calibrationProfile = localStore.getCalibrationProfile(presetKey);
   state.activeCalibrationProfile = calibrationProfile;
   game.setCalibrationProfile(calibrationProfile);
+  const offsets = buildEffectiveMidiOffsets(calibrationProfile, state.tuningOffsetCents);
   mic.setCalibration({
     rmsThreshold: state.rmsThreshold,
     tuningOffsetCents: state.tuningOffsetCents,
     clarityThreshold: key === 'concertina' ? state.clarityThreshold : 0,
-    polyphonicEnabled: isPolyphonicMicActive(instrumentId, state.concertinaPolyphonyMode),
-    calibrationOffsets: buildEffectiveMidiOffsets(calibrationProfile, state.tuningOffsetCents),
+    polyphonicEnabled: isPolyphonicMicActive(
+      instrumentId,
+      state.concertinaPolyphonyMode,
+      state.stringsPolyphonyEnabled,
+    ),
+    calibrationOffsets: offsets,
     harmonicWeights: calibrationProfile?.harmonicWeights ?? null,
+    polyphonicSpec: buildCurrentPolyphonicSpec(instrumentId, calibrationProfile, offsets),
   });
 }
 
@@ -1300,14 +1338,16 @@ function disableMicrophone() {
 async function enableMicrophone({ auto = false } = {}) {
   if (!isMicInstrument(state.instrumentId)) return false;
   try {
+    const offsets = buildEffectiveMidiOffsets(state.activeCalibrationProfile, state.tuningOffsetCents);
     await mic.start({
       roomFilterEnabled: state.roomFilterEnabled,
       rmsThreshold: state.rmsThreshold,
       tuningOffsetCents: state.tuningOffsetCents,
       clarityThreshold: state.instrumentId === 'concertina' ? state.clarityThreshold : 0,
-      polyphonicEnabled: isPolyphonicMicActive(state.instrumentId, state.concertinaPolyphonyMode),
-      calibrationOffsets: buildEffectiveMidiOffsets(state.activeCalibrationProfile, state.tuningOffsetCents),
+      polyphonicEnabled: isPolyphonicMicActive(),
+      calibrationOffsets: offsets,
       harmonicWeights: state.activeCalibrationProfile?.harmonicWeights ?? null,
+      polyphonicSpec: buildCurrentPolyphonicSpec(state.instrumentId, state.activeCalibrationProfile, offsets),
       captureRawAudio: Boolean(state.calibrationSession && state.calibrationSession.instrumentId !== 'piano'),
     });
     state.micActive = true;
@@ -1366,7 +1406,11 @@ function applyTuningOffsetCents(cents, { persist = true, instrumentId = state.in
   if (getMicInstrumentKey(state.instrumentId) === key) {
     state.tuningOffsetCents = clamped;
     const offsets = buildEffectiveMidiOffsets(state.activeCalibrationProfile, clamped);
-    mic.setCalibration({ tuningOffsetCents: clamped, calibrationOffsets: offsets });
+    mic.setCalibration({
+      tuningOffsetCents: clamped,
+      calibrationOffsets: offsets,
+      polyphonicSpec: buildCurrentPolyphonicSpec(state.instrumentId, state.activeCalibrationProfile, offsets),
+    });
     els.tuningOffsetSlider.value = String(clamped);
     els.tuningOffsetOutput.textContent = `${clamped > 0 ? '+' : ''}${clamped}¢`;
     updateRangeProgressFallback(els.tuningOffsetSlider);
@@ -1606,10 +1650,12 @@ function applySavedPreferencesToUI() {
   els.stringsPresetSelect.value = state.stringsPreset;
   syncStringsLegendUI();
   els.stringsFourthCheckbox.checked = state.stringsPreferFourth;
+  els.stringsPolyphonyCheckbox.checked = state.stringsPolyphonyEnabled;
   els.saxTranspositionSelect.value = state.saxTransposition;
   els.concertinaPresetSelect.value = state.concertinaPreset;
   els.concertinaSolverSelect.value = state.concertinaSolverMode;
   els.concertinaPolyphonySelect.value = state.concertinaPolyphonyMode;
+  els.polyphonicConstraintsCheckbox.checked = state.polyphonicPresetConstraints;
   syncActiveCalibrationProfile();
 
   els.backingVolSlider.value = String(savedPrefs.backingVolumePct);
@@ -1792,6 +1838,15 @@ function bindEvents() {
     rebuildChartFromCurrentSong();
   });
 
+  els.stringsPolyphonyCheckbox.addEventListener('change', () => {
+    state.stringsPolyphonyEnabled = els.stringsPolyphonyCheckbox.checked;
+    localStore.savePreferences({ stringsPolyphonyEnabled: state.stringsPolyphonyEnabled });
+    mic.setCalibration({
+      polyphonicEnabled: isPolyphonicMicActive(),
+      polyphonicSpec: buildCurrentPolyphonicSpec(),
+    });
+  });
+
   els.saxTranspositionSelect.addEventListener('change', () => {
     state.saxTransposition = els.saxTranspositionSelect.value;
     localStore.savePreferences({ saxTransposition: state.saxTransposition });
@@ -1828,7 +1883,10 @@ function bindEvents() {
   els.concertinaPolyphonySelect.addEventListener('change', () => {
     state.concertinaPolyphonyMode = els.concertinaPolyphonySelect.value;
     localStore.savePreferences({ concertinaPolyphonyMode: state.concertinaPolyphonyMode });
-    mic.setCalibration({ polyphonicEnabled: isPolyphonicMicActive() });
+    mic.setCalibration({
+      polyphonicEnabled: isPolyphonicMicActive(),
+      polyphonicSpec: buildCurrentPolyphonicSpec(),
+    });
     rebuildChartFromCurrentSong();
   });
 
@@ -1938,9 +1996,11 @@ function bindEvents() {
     state.stringsPreset = resetPrefs.stringsPreset;
     state.saxTransposition = resetPrefs.saxTransposition;
     state.stringsPreferFourth = resetPrefs.stringsPreferFourth;
+    state.stringsPolyphonyEnabled = resetPrefs.stringsPolyphonyEnabled;
     state.concertinaPreset = resetPrefs.concertinaPreset;
     state.concertinaSolverMode = resetPrefs.concertinaSolverMode;
     state.concertinaPolyphonyMode = resetPrefs.concertinaPolyphonyMode;
+    state.polyphonicPresetConstraints = resetPrefs.polyphonicPresetConstraints;
     state.playMode = resetPrefs.playMode;
     state.tempoPct = resetPrefs.tempoPct;
     state.lookaheadSec = resetPrefs.lookaheadSec;
@@ -2014,6 +2074,14 @@ function bindEvents() {
 
   els.tuningOffsetResetBtn.addEventListener('click', () => {
     applyTuningOffsetCents(0);
+  });
+
+  els.polyphonicConstraintsCheckbox.addEventListener('change', () => {
+    state.polyphonicPresetConstraints = els.polyphonicConstraintsCheckbox.checked;
+    localStore.savePreferences({ polyphonicPresetConstraints: state.polyphonicPresetConstraints });
+    mic.setCalibration({
+      polyphonicSpec: buildCurrentPolyphonicSpec(),
+    });
   });
 
   els.roomFilterCheckbox.addEventListener('change', async () => {
@@ -2127,10 +2195,12 @@ function simulationTick() {
   state.lastSimTime = now;
 
   if (state.micActive) {
+    mic.setExpectedTargets(isPolyphonicMicActive() && game.isPlaying ? game.getActivePolyphonicTargets() : null);
     const sampled = mic.samplePitch();
     state.latestPitch = sampled.pitch;
     state.latestRms = sampled.rms;
   } else {
+    mic.setExpectedTargets(null);
     state.latestPitch = null;
     state.latestRms = 0;
   }
