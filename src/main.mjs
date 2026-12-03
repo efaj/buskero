@@ -87,6 +87,7 @@ const state = {
   lastSimTime: 0,
   latestPitch: null,
   latestRms: 0,
+  lastMicClipAt: 0,
   activeCalibrationProfile: null,
   calibrationSession: null,
 };
@@ -1323,6 +1324,8 @@ function disableMicrophone() {
   state.micAutoManaged = false;
   state.latestPitch = null;
   state.latestRms = 0;
+  state.lastMicClipAt = 0;
+  delete els.inputStatusPill.dataset.clipping;
   els.micToggleBtn.textContent = 'Enable Microphone';
   if (isMicInstrument(state.instrumentId)) {
     setInputStatus('Microphone disabled', 'idle');
@@ -1352,6 +1355,8 @@ async function enableMicrophone({ auto = false } = {}) {
     });
     state.micActive = true;
     state.micAutoManaged = auto;
+    state.lastMicClipAt = 0;
+    delete els.inputStatusPill.dataset.clipping;
     els.micToggleBtn.textContent = 'Disable Microphone';
     const modeTag = mic.mode === 'worklet-worker' ? 'Worker DSP' : 'Audio DSP';
     setInputStatus(`Mic Live (${modeTag}): listening for pitch`, 'active');
@@ -2199,6 +2204,20 @@ function simulationTick() {
     const sampled = mic.samplePitch();
     state.latestPitch = sampled.pitch;
     state.latestRms = sampled.rms;
+    const isClipping = Boolean(
+      state.latestPitch && (state.latestPitch.clipped || state.latestPitch.detectedPitches?.some((p) => p.clipped)),
+    );
+    if (isClipping) {
+      state.lastMicClipAt = now;
+      if (els.inputStatusPill.dataset.clipping !== '1') {
+        els.inputStatusPill.dataset.clipping = '1';
+        setInputStatus('⚠ Mic Clipping — lower OS mic input gain', 'error');
+      }
+    } else if (els.inputStatusPill.dataset.clipping === '1' && now - state.lastMicClipAt > 1500) {
+      delete els.inputStatusPill.dataset.clipping;
+      const modeTag = mic.mode === 'worklet-worker' ? 'Worker DSP' : 'Audio DSP';
+      setInputStatus(`Mic Live (${modeTag}): listening for pitch`, 'active');
+    }
   } else {
     mic.setExpectedTargets(null);
     state.latestPitch = null;

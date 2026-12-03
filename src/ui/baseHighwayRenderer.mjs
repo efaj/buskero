@@ -313,6 +313,9 @@ export function drawConcertinaHeaderHud(
     ctx.fillText(upcomingAirCue.label || '[AIR] Cue', airX + 54, headerH / 2 + 0.5);
   }
 
+  const isClipping = Boolean(
+    detectedPitch && (detectedPitch.clipped || detectedPitch.detectedPitches?.some((p) => p.clipped)),
+  );
   let pitchLabel = 'Mic: Play Concertina (Real Acoustic Pitch)';
   if (detectedPitch) {
     if (Array.isArray(detectedPitch.detectedPitches) && detectedPitch.detectedPitches.length > 1) {
@@ -325,9 +328,20 @@ export function drawConcertinaHeaderHud(
       const sign = detectedPitch.centsOff > 0 ? '+' : '';
       pitchLabel = `Detected: ${detectedPitch.noteName} (${sign}${detectedPitch.centsOff}¢ · ${Math.round(detectedPitch.frequencyHz)} Hz)`;
     }
+    if (isClipping) {
+      pitchLabel += ' · ⚠ CLIP';
+    }
   }
 
-  ctx.fillStyle = detectedPitch ? (isDark ? '#f8fafc' : '#0f172a') : palette.muted;
+  ctx.fillStyle = isClipping
+    ? isDark
+      ? '#fbbf24'
+      : '#b45309'
+    : detectedPitch
+      ? isDark
+        ? '#f8fafc'
+        : '#0f172a'
+      : palette.muted;
   ctx.font = detectedPitch ? '700 12px system-ui, sans-serif' : '600 12px system-ui, sans-serif';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
