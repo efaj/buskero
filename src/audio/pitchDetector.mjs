@@ -1,6 +1,6 @@
 import { midiToNoteName } from '../midi/midiParser.mjs';
 import { applyCalibrationToPitch } from './pitchCalibration.mjs';
-import { detectPolyphonicReeds } from './polyphonicDetector.mjs';
+import { createPolyphonicTracker, detectPolyphonicMultiRes } from './polyphonicDetector.mjs';
 
 /**
  * Pure YIN monophonic pitch detector for Strings (Violin / 5-String / Viola), Saxophone, and single-note Piano mic input.
@@ -152,6 +152,11 @@ export class MicrophoneInputController {
     this.polyphonicEnabled = false;
     this.calibrationOffsets = null;
     this.harmonicWeights = null;
+    this.polyphonicSpec = null;
+    this.expectedTargets = null;
+    this._lastExpectedTargetsKey = '';
+    this._fallbackTracker = createPolyphonicTracker();
+    this._fallbackPrevRms = 0;
     this.captureRawAudio = false;
     this.lastError = null;
     this.latestSample = { pitch: null, rms: 0, updatedAt: 0 };
@@ -177,6 +182,19 @@ export class MicrophoneInputController {
     }
   }
 
+  setExpectedTargets(targets = null) {
+    const key = targets ? `${targets.direction || ''}:${(targets.midis || []).join(',')}` : '';
+    if (key === this._lastExpectedTargetsKey) return;
+    this._lastExpectedTargetsKey = key;
+    this.expectedTargets = targets ?? null;
+    if (this.worker) {
+      this.worker.postMessage({
+        type: 'expectedTargets',
+        expectedTargets: this.expectedTargets,
+      });
+    }
+  }
+
   setCalibration({
     rmsThreshold,
     tuningOffsetCents,
@@ -184,6 +202,7 @@ export class MicrophoneInputController {
     polyphonicEnabled,
     calibrationOffsets,
     harmonicWeights,
+    polyphonicSpec,
     captureRawAudio,
   } = {}) {
     if (rmsThreshold !== undefined) {
@@ -196,13 +215,21 @@ export class MicrophoneInputController {
       this.clarityThreshold = Math.max(0, Math.min(0.95, Number(clarityThreshold) || 0));
     }
     if (polyphonicEnabled !== undefined) {
-      this.polyphonicEnabled = Boolean(polyphonicEnabled);
+      const nextPoly = Boolean(polyphonicEnabled);
+      if (nextPoly !== this.polyphonicEnabled) {
+        this._fallbackTracker.reset();
+        this._fallbackPrevRms = 0;
+      }
+      this.polyphonicEnabled = nextPoly;
     }
     if (calibrationOffsets !== undefined) {
       this.calibrationOffsets = calibrationOffsets ?? null;
     }
     if (harmonicWeights !== undefined) {
       this.harmonicWeights = Array.isArray(harmonicWeights) ? harmonicWeights : null;
+    }
+    if (polyphonicSpec !== undefined) {
+      this.polyphonicSpec = polyphonicSpec ?? null;
     }
     if (captureRawAudio !== undefined) {
       this.captureRawAudio = Boolean(captureRawAudio);
@@ -217,6 +244,8 @@ export class MicrophoneInputController {
         polyphonicEnabled: this.polyphonicEnabled,
         calibrationOffsets: this.calibrationOffsets,
         harmonicWeights: this.harmonicWeights,
+        polyphonicSpec: this.polyphonicSpec,
+        expectedTargets: this.expectedTargets,
         captureRawAudio: this.captureRawAudio,
       });
     }
@@ -252,6 +281,7 @@ export class MicrophoneInputController {
     polyphonicEnabled = false,
     calibrationOffsets = undefined,
     harmonicWeights = undefined,
+    polyphonicSpec = undefined,
     captureRawAudio = false,
   } = {}) {
     this.stop();
@@ -266,6 +296,11 @@ export class MicrophoneInputController {
     if (harmonicWeights !== undefined) {
       this.harmonicWeights = Array.isArray(harmonicWeights) ? harmonicWeights : null;
     }
+    if (polyphonicSpec !== undefined) {
+      this.polyphonicSpec = polyphonicSpec ?? null;
+    }
+    this._fallbackTracker.reset();
+    this._fallbackPrevRms = 0;
     this.captureRawAudio = Boolean(captureRawAudio);
     this._lastAnalyserCaptureAt = 0;
     this.lastError = null;
@@ -326,14 +361,21 @@ export class MicrophoneInputController {
 
     if (this.polyphonicEnabled) {
       const effectiveClarity = this.clarityThreshold > 0 ? this.clarityThreshold : 0.55;
-      const polyPitches = detectPolyphonicReeds(frame, sampleRate, {
+      const shortBuf = frame.subarray(Math.max(0, frame.length - 2048));
+      const isSharpOnset = this._fallbackPrevRms > 0 && rms > this._fallbackPrevRms * 1.65;
+      this._fallbackPrevRms = rms;
+      const rawPoly = detectPolyphonicMultiRes(frame, shortBuf, sampleRate, {
         rmsThreshold: this.rmsThreshold,
         tuningOffsetCents: this.tuningOffsetCents,
         midiOffsets: this.calibrationOffsets,
         harmonicWeights: this.harmonicWeights,
+        constraintSpec: this.polyphonicSpec,
+        expectedTargets: this.expectedTargets,
         clarityThreshold: effectiveClarity,
         yinPitch: calibratedPitch,
+        isSharpOnset,
       });
+      const polyPitches = this._fallbackTracker.update(rawPoly, rms, { rmsThreshold: this.rmsThreshold });
       if (polyPitches.length > 0) {
         if (!pitch || !polyPitches.some((p) => p.midi === pitch.nearestMidi)) {
           const primary = polyPitches.reduce(
@@ -343,7 +385,11 @@ export class MicrophoneInputController {
           pitch = { ...primary, rms };
         }
         pitch.detectedPitches = polyPitches;
-      } else if (pitch && pitch.confidence >= Math.max(0.85, effectiveClarity)) {
+      } else if (
+        this.polyphonicSpec?.maxVoices === 1 &&
+        pitch &&
+        pitch.confidence >= Math.max(0.88, effectiveClarity)
+      ) {
         pitch.detectedPitches = [
           {
             midi: pitch.nearestMidi,
@@ -394,6 +440,8 @@ export class MicrophoneInputController {
           polyphonicEnabled: this.polyphonicEnabled,
           calibrationOffsets: this.calibrationOffsets,
           harmonicWeights: this.harmonicWeights,
+          polyphonicSpec: this.polyphonicSpec,
+          expectedTargets: this.expectedTargets,
           captureRawAudio: this.captureRawAudio,
         });
         this.worker.onmessage = (event) => {

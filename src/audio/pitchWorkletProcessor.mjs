@@ -28,6 +28,7 @@ class BuskeroPitchProcessor extends AudioWorkletProcessor {
         }
       }
     };
+    this.unemittedSamples = 0;
   }
 
   process(inputs) {
@@ -45,8 +46,11 @@ class BuskeroPitchProcessor extends AudioWorkletProcessor {
     }
 
     this.samplesSinceEmit += channel.length;
+    this.unemittedSamples = Math.min(FRAME_SIZE, this.unemittedSamples + channel.length);
     if (this.filledCount >= FRAME_SIZE && this.samplesSinceEmit >= this.hopSize) {
       this.samplesSinceEmit %= this.hopSize;
+      const hopSamples = this.unemittedSamples;
+      this.unemittedSamples = 0;
       const frame = new Float32Array(FRAME_SIZE);
       const tailLen = FRAME_SIZE - this.writeIndex;
       frame.set(this.ring.subarray(this.writeIndex), 0);
@@ -59,6 +63,7 @@ class BuskeroPitchProcessor extends AudioWorkletProcessor {
         {
           type: 'audioFrame',
           frame,
+          hopSamples,
           sampleRate,
           audioTime: currentTime,
         },
