@@ -420,4 +420,52 @@ test('detectPolyphonicPitches resists out-of-group overtone hijacks and hard-cli
     resDm.map((r) => r.midi),
     [62, 65, 69],
   );
+
+  // 5. Hard-clipped L2+R6 octave B3 (-35c) + B4 (+4c) with attenuated B4 h1 and high-confidence YIN = B3
+  const l2r6Octave = synthClippedConcertina(
+    [
+      { midi: 59, centsShift: -35, profile: [0.22, 0.14, 0.65, 0.25, 0.22, 0.15, 0.12] },
+      { midi: 71, centsShift: 4, profile: [0.05, 0.42, 0.34, 0.12, 0.44, 0.08, 0.09] },
+    ],
+    2.8,
+  );
+  const resL2R6 = detectPolyphonicPitches(l2r6Octave, SAMPLE_RATE, {
+    constraintSpec: wheatstone,
+    yinPitch: { nearestMidi: 59, confidence: 0.97 },
+  });
+  assert.deepEqual(
+    resL2R6.map((r) => r.midi),
+    [59, 71],
+  );
+  const multiL2R6 = detectPolyphonicMultiRes(l2r6Octave, l2r6Octave.subarray(6144), SAMPLE_RATE, {
+    constraintSpec: wheatstone,
+    yinPitch: { nearestMidi: 59, confidence: 0.97 },
+  });
+  assert.deepEqual(
+    multiL2R6.map((r) => r.midi),
+    [59, 71],
+  );
+
+  // 6. Clipped weak-h1 / dominant-(h2+h3) solo C5 (72) and D4+F4+A4 resist C6+G6 / F5+C6+E6 harmonic hijacks
+  const weakH1Profile = [0.035, 0.18, 0.58, 0.12, 0.08, 0.05];
+  const weakC5 = synthClippedConcertina([{ midi: 72, centsShift: -10, profile: weakH1Profile }], 2.4);
+  const resWeakC5 = detectPolyphonicPitches(weakC5, SAMPLE_RATE, { constraintSpec: wheatstone });
+  assert.deepEqual(
+    resWeakC5.map((r) => r.midi),
+    [72],
+  );
+
+  const weakDm = synthClippedConcertina(
+    [
+      { midi: 62, centsShift: -21, profile: [0.1, 0.07, 0.36, 0.18, 0.09, 0.05] },
+      { midi: 65, centsShift: -4, profile: weakH1Profile },
+      { midi: 69, centsShift: -2, profile: weakH1Profile },
+    ],
+    2.2,
+  );
+  const resWeakDm = detectPolyphonicPitches(weakDm, SAMPLE_RATE, { constraintSpec: wheatstone });
+  assert.deepEqual(
+    resWeakDm.map((r) => r.midi),
+    [62, 65, 69],
+  );
 });
