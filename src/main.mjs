@@ -15,6 +15,7 @@ import { createLocalStore, normalizeFolderPath } from './storage/localStore.mjs'
 import { createSongLibraryStore } from './storage/songLibraryStore.mjs';
 import { createHighwayViewSwitcher } from './ui/baseHighwayRenderer.mjs';
 import { createCalibrationWizard } from './ui/calibrationWizard.mjs';
+import { createHighwayCastController, createHighwayCastReceiver, isCastReceiverUrl } from './ui/castManager.mjs';
 import { detect3DCapability, FrameBudgetMonitor } from './ui/gpuCapability.mjs';
 import { Highway3DRenderer } from './ui/highway3dRenderer.mjs';
 import { Highway2DRenderer } from './ui/highwayRenderer.mjs';
@@ -51,6 +52,9 @@ const state = {
   playMode: savedPrefs.playMode,
   tempoPct: savedPrefs.tempoPct,
   lookaheadSec: savedPrefs.lookaheadSec,
+  castReceiverAppId: savedPrefs.castReceiverAppId,
+  castDimLocalStage: savedPrefs.castDimLocalStage,
+  castState: null,
   currentSongId: savedPrefs.selectedSongId,
   currentSongIsCustom: false,
   currentSongFolder: '',
@@ -217,6 +221,26 @@ const els = {
   pauseLegalBtn: document.getElementById('pause-legal-btn'),
   openLegalBtn: document.getElementById('open-legal-btn'),
   legalDialog: document.getElementById('legal-dialog'),
+  lobbyCastBtn: document.getElementById('lobby-cast-btn'),
+  stageCastBtn: document.getElementById('stage-cast-btn'),
+  exitTvCastBtn: document.getElementById('exit-tv-cast-btn'),
+  castDialog: document.getElementById('cast-dialog'),
+  castStatusPill: document.getElementById('cast-status-pill'),
+  castStopBtn: document.getElementById('cast-stop-btn'),
+  castTvFullscreenBtn: document.getElementById('cast-tv-fullscreen-btn'),
+  castPresentationBtn: document.getElementById('cast-presentation-btn'),
+  castWindowBtn: document.getElementById('cast-window-btn'),
+  castDimLocalCheckbox: document.getElementById('cast-dim-local-checkbox'),
+  castAppIdInput: document.getElementById('cast-app-id-input'),
+  castLatencySlider: document.getElementById('cast-latency-slider'),
+  castLatencyOutput: document.getElementById('cast-latency-output'),
+  castSenderPlaceholder: document.getElementById('cast-sender-placeholder'),
+  castPocketTitle: document.getElementById('cast-pocket-title'),
+  castPocketStatus: document.getElementById('cast-pocket-status'),
+  castPocketPitch: document.getElementById('cast-pocket-pitch'),
+  castShowLocalBtn: document.getElementById('cast-show-local-btn'),
+  castPocketStopBtn: document.getElementById('cast-pocket-stop-btn'),
+  castReceiverBanner: document.getElementById('cast-receiver-banner'),
   legalStorageSummary: document.getElementById('legal-storage-summary'),
   clearSongsBtn: document.getElementById('clear-songs-btn'),
   clearAllDataBtn: document.getElementById('clear-all-data-btn'),
@@ -276,6 +300,96 @@ const renderers = {
   }),
 };
 
+let castController = null;
+
+function isExternalCastActive(castState = state.castState) {
+  return Boolean(
+    castState && (castState.mode === 'presentation' || castState.mode === 'window') && castState.connected,
+  );
+}
+
+function publishCurrentCastChart() {
+  if (!castController || !state.highwayConfig) return;
+  castController.publishChart({
+    title: state.currentSongTitle,
+    bpm: state.parsedMidi?.bpm ?? 120,
+    lookaheadSec: state.lookaheadSec,
+    viewMode: state.activeViewMode,
+    config: state.highwayConfig,
+    notes: game.notes,
+  });
+}
+
+function publishCastFrameNow({ force = false, now = performance.now() } = {}) {
+  if (!castController) return;
+  castController.publishFrame({
+    now,
+    force,
+    songTime: game.songTime,
+    tempoScale: game.tempoScale,
+    viewMode: state.activeViewMode,
+    lookaheadSec: state.lookaheadSec,
+    activeMidiKeys: midiInput.activeKeys,
+    detectedPitch: state.latestPitch,
+    gameSnapshot: game.getSnapshot(),
+    hitEffects: game.hitEffects,
+    notes: game.notes,
+  });
+}
+
+function syncSenderCastPlaceholder() {
+  const showPocket = isExternalCastActive() && state.castDimLocalStage;
+  els.castSenderPlaceholder.hidden = !showPocket;
+  if (!showPocket) return;
+  els.castPocketTitle.textContent = state.currentSongTitle ? `${state.currentSongTitle} · Casting` : 'Casting Highway';
+  els.castPocketStatus.textContent =
+    state.castState?.mode === 'presentation' ? 'Casting via Presentation Display' : 'Casting to Receiver Window';
+}
+
+function syncCastUI(castState) {
+  if (!castState) return;
+  state.castState = castState;
+  const labels = {
+    idle: 'Ready · Not casting',
+    tv_fullscreen: castState.wakeLockActive
+      ? 'Fullscreen TV Mode Active · Screen Wake Lock On'
+      : 'Fullscreen TV Mode Active',
+    presentation: castState.connected ? 'Casting Highway to Presentation Screen' : 'Connecting to Cast Display…',
+    window: 'Casting Highway to Receiver Window',
+  };
+  if (castState.error) {
+    els.castStatusPill.textContent = castState.error;
+    els.castStatusPill.dataset.state = 'error';
+  } else {
+    els.castStatusPill.textContent = labels[castState.mode] ?? labels.idle;
+    els.castStatusPill.dataset.state = castState.connected ? 'active' : 'idle';
+  }
+  els.castStopBtn.hidden = castState.mode === 'idle';
+  els.exitTvCastBtn.hidden = castState.mode !== 'tv_fullscreen';
+  els.castTvFullscreenBtn.textContent =
+    castState.mode === 'tv_fullscreen' ? '✕ Exit Fullscreen TV Mode' : '⛶ Fullscreen Landscape TV Mode';
+  els.castPresentationBtn.disabled = !castState.presentationSupported;
+  els.castPresentationBtn.title = castState.presentationSupported
+    ? 'Cast highway only to a wireless Presentation or Cast display'
+    : 'Presentation API unavailable in this browser — use Fullscreen TV Mode or Receiver Window';
+  els.stageCastBtn.textContent = castState.mode === 'idle' ? '📺 Cast' : '📺 Casting';
+  syncSenderCastPlaceholder();
+}
+
+function syncLatencyOffsetMs(rawMs, { persist = true } = {}) {
+  const clamped = Math.max(-200, Math.min(400, Math.round(Number(rawMs) || 0)));
+  game.setLatencyOffsetMs(clamped);
+  els.latencySlider.value = String(clamped);
+  els.latencyOutput.textContent = `${clamped} ms`;
+  els.castLatencySlider.value = String(clamped);
+  els.castLatencyOutput.textContent = `${clamped} ms`;
+  updateRangeProgressFallback(els.latencySlider);
+  updateRangeProgressFallback(els.castLatencySlider);
+  if (persist) {
+    localStore.savePreferences({ latencyOffsetMs: clamped });
+  }
+}
+
 const viewSwitcher = createHighwayViewSwitcher({
   renderers,
   gpuCapability,
@@ -289,6 +403,7 @@ const viewSwitcher = createHighwayViewSwitcher({
       localStore.savePreferences({ viewMode: mode });
     }
     syncViewModeUI();
+    publishCurrentCastChart();
   },
 });
 
@@ -1131,6 +1246,9 @@ function rebuildChartFromCurrentSong() {
   syncTracksPanel();
   syncTransportUI();
   syncBestScoreHUD();
+  syncSenderCastPlaceholder();
+  publishCurrentCastChart();
+  publishCastFrameNow({ force: true });
 }
 
 function applyDefaultRoutingForSong(parsedMidi, { preserveShiftIfSingle = false } = {}) {
@@ -1309,6 +1427,7 @@ async function togglePlayPause() {
     }
   }
   syncTransportUI();
+  publishCastFrameNow({ force: true });
 }
 
 function restartSong({ autoPlay = false } = {}) {
@@ -1316,6 +1435,7 @@ function restartSong({ autoPlay = false } = {}) {
   synth.resetSchedule(game.songTime);
   game.isPlaying = autoPlay;
   syncTransportUI();
+  publishCastFrameNow({ force: true });
 }
 
 function disableMicrophone() {
@@ -1568,6 +1688,7 @@ function openPauseMenu() {
     game.isPlaying = false;
     synth.stopAllVoices();
     syncTransportUI();
+    publishCastFrameNow({ force: true });
   }
   els.pauseDialog.showModal();
 }
@@ -1584,6 +1705,7 @@ async function resumeFromPauseMenu() {
   synth.resetSchedule(game.songTime);
   game.isPlaying = true;
   syncTransportUI();
+  publishCastFrameNow({ force: true });
 }
 
 function returnToSongPicker() {
@@ -1631,7 +1753,7 @@ function setupDialogLightDismissFallback() {
     }
   }
 
-  for (const dialog of [els.pauseDialog, els.legalDialog, els.calibrationDialog]) {
+  for (const dialog of [els.pauseDialog, els.legalDialog, els.calibrationDialog, els.castDialog]) {
     dialog.addEventListener('close', () => {
       dialog.returnValue = '';
       if (dialog === els.calibrationDialog) {
@@ -1661,6 +1783,8 @@ function applySavedPreferencesToUI() {
   els.concertinaSolverSelect.value = state.concertinaSolverMode;
   els.concertinaPolyphonySelect.value = state.concertinaPolyphonyMode;
   els.polyphonicConstraintsCheckbox.checked = state.polyphonicPresetConstraints;
+  els.castDimLocalCheckbox.checked = state.castDimLocalStage;
+  els.castAppIdInput.value = state.castReceiverAppId;
   syncActiveCalibrationProfile();
 
   els.backingVolSlider.value = String(savedPrefs.backingVolumePct);
@@ -1672,8 +1796,7 @@ function applySavedPreferencesToUI() {
     leadVolume: savedPrefs.leadVolumePct / 100,
   });
 
-  els.latencySlider.value = String(savedPrefs.latencyOffsetMs);
-  els.latencyOutput.textContent = `${savedPrefs.latencyOffsetMs} ms`;
+  syncLatencyOffsetMs(game.latencyOffsetMs, { persist: false });
 
   syncMicProfileForInstrument(state.instrumentId);
   els.lobbySetupDetails.open = !state.lobbySetupCollapsed;
@@ -1805,6 +1928,7 @@ function bindEvents() {
     viewSwitcher.activeRenderer.setLookaheadSec(sec);
     localStore.savePreferences({ lookaheadSec: sec });
     updateRangeProgressFallback(els.zoomSlider);
+    publishCurrentCastChart();
   });
 
   els.backingVolSlider.addEventListener('input', () => {
@@ -1935,6 +2059,7 @@ function bindEvents() {
   els.skipWaitBtn.addEventListener('click', () => {
     game.skipCurrentWaitNote();
     syncTransportUI();
+    publishCastFrameNow({ force: true });
   });
 
   els.loopABtn.addEventListener('click', () => {
@@ -2055,11 +2180,7 @@ function bindEvents() {
   });
 
   els.latencySlider.addEventListener('input', () => {
-    const ms = Number(els.latencySlider.value);
-    els.latencyOutput.textContent = `${ms} ms`;
-    game.setLatencyOffsetMs(ms);
-    localStore.savePreferences({ latencyOffsetMs: ms });
-    updateRangeProgressFallback(els.latencySlider);
+    syncLatencyOffsetMs(els.latencySlider.value);
   });
 
   els.gateSlider.addEventListener('input', () => {
@@ -2224,6 +2345,8 @@ function simulationTick() {
     state.latestRms = 0;
   }
 
+  const prevWaiting = game.isWaiting;
+  const prevJudgmentTime = game.lastJudgment?.time ?? null;
   const snap = game.update(dt, {
     pitch: state.latestPitch,
     activeMidiKeys: midiInput.activeKeys,
@@ -2240,6 +2363,11 @@ function simulationTick() {
     leadNotes: state.leadNotes,
     backingNotes: state.backingNotes,
     instrumentId: state.instrumentId,
+  });
+
+  publishCastFrameNow({
+    now,
+    force: snap.didLoopWrap || snap.isWaiting !== prevWaiting || (game.lastJudgment?.time ?? null) !== prevJudgmentTime,
   });
 
   if (snap.justFinished && snap.qualifiesForHighScore && state.currentSongId) {
@@ -2352,13 +2480,47 @@ async function tryAutoEnableMicOnBoot() {
   }
 }
 
+async function initReceiverMode() {
+  document.body.dataset.receiverMode = 'true';
+  state.screen = 'stage';
+  els.lobbyScreen.hidden = true;
+  els.stageScreen.hidden = false;
+  els.castSenderPlaceholder.hidden = true;
+  els.castReceiverBanner.hidden = false;
+
+  const receiver = createHighwayCastReceiver({
+    viewSwitcher,
+    canvasShell: els.canvasShell,
+    hudEls: {
+      title: els.selectedSongTitle,
+      score: els.hudScore,
+      combo: els.hudCombo,
+      accuracy: els.hudAccuracy,
+      banner: els.castReceiverBanner,
+    },
+  });
+  await receiver.connect();
+  receiver.startRenderLoop();
+}
+
 async function init() {
+  if (isCastReceiverUrl(window.location.search)) {
+    await initReceiverMode();
+    return;
+  }
+
   setupDialogLightDismissFallback();
   try {
     await calibrationScratch.purgeAllRecordings();
   } catch {
     // ignore startup scratch cleanup failures
   }
+  castController = createHighwayCastController({
+    onStateChange: syncCastUI,
+  });
+  castController.syncDefaultRequest(state.castReceiverAppId);
+  syncCastUI(castController.getState());
+
   applySavedPreferencesToUI();
   bindEvents();
   syncInstrumentPanels();
