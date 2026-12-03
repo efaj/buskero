@@ -216,13 +216,15 @@ export function buildCalibrationSteps(instrumentId, options = {}) {
       preset.rows.find((r) => r.id === targetRowId) ?? preset.rows.find((r) => r.id === 'home') ?? preset.rows[0];
     const steps = includeAmbient ? [ambientStep] : [];
 
-    // Grouped direction sweeps: all Push buttons L1..R10 first, then all Pull buttons L1..R10
-    for (const dir of ['push', 'pull']) {
-      const arr = row[dir];
-      const dirWord = dir === 'push' ? 'PUSH (In)' : 'PULL (Out)';
-      const dirArrow = dir === 'push' ? '►' : '◄';
-      for (let colIdx = 0; colIdx < arr.length; colIdx += 1) {
-        const col = CONCERTINA_COLUMNS[colIdx];
+    // Alternate Push then Pull on each button (L1 Push -> L1 Pull -> ... -> R10 Push -> R10 Pull)
+    // so bellows stay centered and the finger stays on the same button before advancing.
+    for (let colIdx = 0; colIdx < CONCERTINA_COLUMNS.length; colIdx += 1) {
+      const col = CONCERTINA_COLUMNS[colIdx];
+      for (const dir of ['push', 'pull']) {
+        const arr = row[dir];
+        if (!arr || colIdx >= arr.length) continue;
+        const dirWord = dir === 'push' ? 'PUSH (In)' : 'PULL (Out)';
+        const dirArrow = dir === 'push' ? '►' : '◄';
         const expectedMidi = arr[colIdx];
         const noteName = midiToConcertinaNoteName(expectedMidi);
         steps.push({

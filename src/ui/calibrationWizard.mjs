@@ -338,10 +338,24 @@ async function handleCalibrationRawAudioChunk(ctx, chunk, sampleRate) {
 
   if (session.capturePhase === 'awaiting_release') {
     const activeGate = Math.max(0.01, (session.ambientResult?.recommendedRmsThreshold ?? state.rmsThreshold) * 0.85);
-    const pitchMoved =
-      state.latestPitch &&
-      session.lastCapturedMidi !== null &&
-      Math.abs(state.latestPitch.rawMidiFloat - session.lastCapturedMidi) > 2.5;
+    const nextStep = !session.failedRetry ? session.steps[session.activeIndex + 1] : null;
+    const rawMidi = state.latestPitch?.rawMidiFloat;
+    let pitchMoved = false;
+    if (Number.isFinite(rawMidi) && session.lastCapturedMidi !== null) {
+      const distFromCaptured = Math.abs(rawMidi - session.lastCapturedMidi);
+      if (distFromCaptured > 2.5) {
+        pitchMoved = true;
+      } else if (
+        nextStep?.kind === 'note' &&
+        Number.isFinite(nextStep.expectedMidi) &&
+        Math.abs(nextStep.expectedMidi - session.lastCapturedMidi) >= 0.75
+      ) {
+        const distToNext = Math.abs(rawMidi - nextStep.expectedMidi);
+        if (distFromCaptured >= 0.65 && distToNext <= 0.85 && distToNext < distFromCaptured) {
+          pitchMoved = true;
+        }
+      }
+    }
     if (chunkRms < activeGate * 0.85 || pitchMoved) {
       session.quietReleaseMs += chunkMs;
     } else {

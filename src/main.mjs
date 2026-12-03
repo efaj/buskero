@@ -476,7 +476,7 @@ function syncActiveCalibrationProfile() {
     els.concertinaCalibrateStatus.textContent = `Calibrated ${reedCount} reed(s) (median ${sign}${concProfile.globalOffsetCents}¢${detunedNote}).`;
   } else {
     els.concertinaCalibrateStatus.textContent =
-      'Guided per-reed sweep calibrates Home Row Push & Pull reeds individually (plus optional Inner/Outer rows).';
+      'Guided per-reed sweep alternates Push & Pull on each Home Row button (plus optional Inner/Outer rows).';
   }
 
   const pianoProfile = localStore.getCalibrationProfile('piano:default');

@@ -64,15 +64,24 @@ test('calibrationScratchStore saves temporary PCM snippets and purges to 0 bytes
   assert.equal(await store.getRecording('reed:home:R8:push'), null);
 });
 
-test('buildCalibrationSteps produces Push-before-Pull Concertina rows, Strings, Sax sweep, and non-mic Piano flow', () => {
-  // Concertina Home Row: Ambient + 10 Push + 10 Pull = 21 steps, grouped Push first then Pull
+test('buildCalibrationSteps alternates Push/Pull per Concertina button, Strings, Sax sweep, and non-mic Piano flow', () => {
+  // Concertina Home Row: Ambient + alternating L1 Push/Pull .. R10 Push/Pull = 21 steps
   const concSteps = buildCalibrationSteps('concertina', { concertinaPreset: '30_cg_wheatstone', rowId: 'home' });
   assert.equal(concSteps.length, 21);
   assert.equal(concSteps[0].kind, 'ambient');
   assert.equal(concSteps[1].reedKey, 'home:L1:push');
-  assert.equal(concSteps[10].reedKey, 'home:R10:push');
-  assert.equal(concSteps[11].reedKey, 'home:L1:pull');
+  assert.equal(concSteps[2].reedKey, 'home:L1:pull');
+  assert.equal(concSteps[3].reedKey, 'home:L2:push');
+  assert.equal(concSteps[4].reedKey, 'home:L2:pull');
+  assert.equal(concSteps[19].reedKey, 'home:R10:push');
   assert.equal(concSteps[20].reedKey, 'home:R10:pull');
+  for (let i = 0; i < 10; i += 1) {
+    const pushStep = concSteps[1 + i * 2];
+    const pullStep = concSteps[2 + i * 2];
+    assert.equal(pushStep.direction, 'push');
+    assert.equal(pullStep.direction, 'pull');
+    assert.equal(pushStep.colId, pullStep.colId);
+  }
 
   // Strings open strings match preset
   const violinSteps = buildCalibrationSteps('strings', { stringsPreset: 'violin_4' });
