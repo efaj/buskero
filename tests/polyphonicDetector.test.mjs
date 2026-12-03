@@ -360,3 +360,64 @@ test('detectPolyphonicMultiRes drops released notes quickly and createPolyphonic
     [60],
   );
 });
+
+test('detectPolyphonicPitches resists out-of-group overtone hijacks and hard-clipped free-reed distortion', () => {
+  function synthClippedConcertina(voices, gain = 2.6) {
+    const buf = synthAcousticConcertina(voices, { durationSamples: 8192 });
+    for (let i = 0; i < buf.length; i += 1) {
+      buf[i] = Math.max(-1, Math.min(1, buf[i] * gain));
+    }
+    return buf;
+  }
+
+  const wheatstone = buildPolyphonicConstraintSpec({
+    instrumentId: 'concertina',
+    concertinaPreset: '30_cg_wheatstone',
+    presetConstraintsEnabled: true,
+  });
+
+  // 1. Solo E4 (64, only on Push) sagged -54c: Pull group contains E5(76)+B5(83) and must NOT hijack Push E4
+  const flatE4 = synthClippedConcertina([{ midi: 64, centsShift: -54 }]);
+  const yinE4 = detectPitchYIN(flatE4.subarray(4096), SAMPLE_RATE);
+  const resE4 = detectPolyphonicPitches(flatE4, SAMPLE_RATE, { constraintSpec: wheatstone, yinPitch: yinE4 });
+  assert.deepEqual(
+    resE4.map((r) => r.midi),
+    [64],
+  );
+  assert.equal(resE4[0].groupId, 'push');
+  assert.equal(resE4[0].clipped, true);
+
+  // 2. Clipped solo F4 (65, Pull) must NOT promote 3*f0 (C6=84) to a phantom second note
+  const clippedF4 = synthClippedConcertina([{ midi: 65, centsShift: -15 }]);
+  const yinF4 = detectPitchYIN(clippedF4.subarray(4096), SAMPLE_RATE);
+  const resF4 = detectPolyphonicPitches(clippedF4, SAMPLE_RATE, { constraintSpec: wheatstone, yinPitch: yinF4 });
+  assert.deepEqual(
+    resF4.map((r) => r.midi),
+    [65],
+  );
+
+  // 3. Asymmetric Push octave B3 (-40c) + B4 (+18c) recovers both octave voices under hard clipping
+  const asymOctave = synthClippedConcertina([
+    { midi: 59, centsShift: -40 },
+    { midi: 71, centsShift: 18 },
+  ]);
+  const yinOct = detectPitchYIN(asymOctave.subarray(4096), SAMPLE_RATE);
+  const resOct = detectPolyphonicPitches(asymOctave, SAMPLE_RATE, { constraintSpec: wheatstone, yinPitch: yinOct });
+  assert.deepEqual(
+    resOct.map((r) => r.midi),
+    [59, 71],
+  );
+
+  // 4. Clipped D minor Pull triad D4 (-22c) + F4 (-8c) + A4 (-2c) resists F3 difference tone & C6 overtone
+  const dmTriad = synthClippedConcertina([
+    { midi: 62, centsShift: -22 },
+    { midi: 65, centsShift: -8 },
+    { midi: 69, centsShift: -2 },
+  ]);
+  const yinDm = detectPitchYIN(dmTriad.subarray(4096), SAMPLE_RATE);
+  const resDm = detectPolyphonicPitches(dmTriad, SAMPLE_RATE, { constraintSpec: wheatstone, yinPitch: yinDm });
+  assert.deepEqual(
+    resDm.map((r) => r.midi),
+    [62, 65, 69],
+  );
+});

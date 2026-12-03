@@ -132,9 +132,13 @@ export function computeSpectrum(buffer, sampleRate, fftSize = 8192) {
   const copyLen = Math.min(buffer.length, fftSize);
   const srcStart = Math.max(0, buffer.length - copyLen);
   const win = getHannWindow(copyLen);
+  let clippedSamples = 0;
   for (let i = 0; i < copyLen; i += 1) {
-    real[i] = buffer[srcStart + i] * win[i];
+    const s = buffer[srcStart + i];
+    if (Math.abs(s) >= 0.98) clippedSamples += 1;
+    real[i] = s * win[i];
   }
+  const clipRatio = clippedSamples / Math.max(1, copyLen);
 
   for (let i = 0; i < fftSize; i += 1) {
     const j = bitRev[i];
@@ -192,7 +196,7 @@ export function computeSpectrum(buffer, sampleRate, fftSize = 8192) {
     residual.fill(0, fillLimit + 1);
   }
 
-  return { origClean, residual, noiseFloor, nyqBin, maxHz, globalPeak, totalCleanEnergy, df, halfBins };
+  return { origClean, residual, noiseFloor, nyqBin, maxHz, globalPeak, totalCleanEnergy, df, halfBins, clipRatio };
 }
 
 function peakAroundWindow(arr, fTarget, df, minCents, maxCents, halfBins) {
@@ -262,9 +266,35 @@ function checkMonophonicPeriodicity(buffer, sampleRate, topCandidates) {
   return bestConf >= 0.93 ? bestMidi : null;
 }
 
-function hasIndependentUpperVoice(residual, noiseFloor, fLow, mult, df, halfBins, maxHz, globalPeak) {
-  const pUp1 = peakAround(residual, mult * fLow, df, 42, halfBins);
-  const fUp = pUp1.val > 0 ? refineBin(residual, pUp1.k, df, halfBins) : mult * fLow;
+function hasIndependentUpperVoice(
+  specArr,
+  noiseFloor,
+  fLow,
+  mult,
+  df,
+  halfBins,
+  maxHz,
+  globalPeak,
+  clipRatio = 0,
+  fUpOverride = 0,
+) {
+  const isClipped = clipRatio > 0.01;
+  const pUp1 =
+    fUpOverride > 0
+      ? peakAround(specArr, fUpOverride, df, 26, halfBins)
+      : peakAround(specArr, mult * fLow, df, isClipped ? 65 : 42, halfBins);
+  const fUp = fUpOverride > 0 ? fUpOverride : pUp1.val > 0 ? refineBin(specArr, pUp1.k, df, halfBins) : mult * fLow;
+
+  const isClippedHighMult = isClipped && mult >= 3;
+  if (isClippedHighMult) {
+    const pUp2 = 2 * fUp < maxHz ? peakAround(specArr, 2 * fUp, df, 24, halfBins).val : 0;
+    const pUp3 = 3 * fUp < maxHz ? peakAround(specArr, 3 * fUp, df, 24, halfBins).val : 0;
+    if (pUp2 < pUp1.val * 0.26 && pUp3 < pUp1.val * 0.24) {
+      return false;
+    }
+  }
+
+  const neighborScale = isClipped && mult === 2 ? 0.88 : 1.122;
   let oddExcess = 0;
   let totalExcess = 0;
 
@@ -272,17 +302,20 @@ function hasIndependentUpperVoice(residual, noiseFloor, fLow, mult, df, halfBins
     const hLow = u * mult;
     const fu = u * fUp;
     if (fu >= maxHz) break;
-    const pu = peakAround(residual, fu, df, 20, halfBins);
+    const pu = peakAround(specArr, fu, df, 20, halfBins);
     if (pu.val < noiseFloor[pu.k] * 3.6 || pu.val < globalPeak * 0.012) continue;
     const fL = (hLow - 1) * fLow;
     const fR = (hLow + 1) * fLow;
-    const vL = fL < maxHz ? peakAround(residual, fL, df, 22, halfBins).val : 0;
-    const vR = fR < maxHz ? peakAround(residual, fR, df, 22, halfBins).val : 0;
-    const neighborPred = 0.68 * (vL + vR);
-    if (pu.val > Math.max(neighborPred * 1.65, globalPeak * 0.018)) {
+    const vL = fL < maxHz ? peakAround(specArr, fL, df, 22, halfBins).val : 0;
+    const vR = fR < maxHz ? peakAround(specArr, fR, df, 22, halfBins).val : 0;
+    const neighborPred = neighborScale * (vL + vR);
+    if (pu.val > Math.max(neighborPred, globalPeak * 0.018)) {
       totalExcess += 1;
       if (u % 2 === 1) oddExcess += 1;
     }
+  }
+  if (isClippedHighMult) {
+    return oddExcess >= 2 && totalExcess >= 3;
   }
   return oddExcess >= 1 && totalExcess >= 2;
 }
@@ -324,6 +357,8 @@ function resolveEffectiveSpec(options) {
 
 function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options, cloneResidual) {
   const { origClean, noiseFloor, nyqBin, maxHz, globalPeak, totalCleanEnergy, df, halfBins } = spectrum;
+  const clipRatio = spectrum.clipRatio ?? 0;
+  const isClipped = clipRatio > 0.01;
   const residual = cloneResidual ? new Float64Array(origClean) : spectrum.residual;
   const weights =
     Array.isArray(options.harmonicWeights) && options.harmonicWeights.length === DEFAULT_WEIGHTS.length
@@ -363,7 +398,7 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
         used.has(cand.midi - 28) ||
         used.has(cand.midi - 31);
       const snrMin = hasHarmonicAncestor ? 3.0 : cand.midi >= 84 ? 5.0 : cand.midi <= 55 ? 5.8 : 4.2;
-      const minPeakFrac = hasHarmonicAncestor ? 0.007 : 0.022;
+      const minPeakFrac = hasHarmonicAncestor ? 0.007 : isClipped ? 0.045 : 0.022;
       const p1Strong = p1Res.val >= globalPeak * minPeakFrac && p1Res.val >= noiseFloor[p1Res.k] * snrMin;
 
       let f0 = 0;
@@ -391,6 +426,34 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
         }
       }
       if (f0 <= 0) continue;
+
+      if (isClipped) {
+        let blockedByAncestor = false;
+        for (const sel of selected) {
+          const ratioMatch = SUBHARMONIC_RATIOS.find(([semi]) => cand.midi - sel.midi === semi);
+          if (
+            ratioMatch &&
+            !sel._protectedMultiples?.has(ratioMatch[1]) &&
+            !hasIndependentUpperVoice(
+              origClean,
+              noiseFloor,
+              sel.frequencyHz,
+              ratioMatch[1],
+              df,
+              halfBins,
+              maxHz,
+              globalPeak,
+              clipRatio,
+              f0,
+            )
+          ) {
+            blockedByAncestor = true;
+            break;
+          }
+        }
+        if (blockedByAncestor) continue;
+        if (used.has(cand.midi + 12) && p1Res.val < globalPeak * 0.24) continue;
+      }
 
       const rawMidiFloat = 69 + 12 * Math.log2(f0 / 440);
       const midiFloat = rawMidiFloat - cand.offsetCents / 100;
@@ -425,15 +488,22 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
 
       if (!p1Strong && (highUnmaskedHarms < 3 || resHarms < 3)) continue;
       if (origHarms < (cand.midi <= 78 ? 3 : 2)) continue;
-      if (resHarms < 2 || lowOrderResHarms < 1) continue;
+      const strongStandaloneF0 =
+        isClipped && !hasHarmonicAncestor && p1Res.val >= globalPeak * 0.16 && p1Res.val >= noiseFloor[p1Res.k] * 18;
+      if (resHarms < 2 || (!strongStandaloneF0 && lowOrderResHarms < 1)) continue;
+      if (isClipped && 3 * f0 < maxHz && origAmps[1] + origAmps[2] + origAmps[3] < origAmps[0] * 0.12) continue;
 
       const oddRes = resAmps[0] + resAmps[2] + resAmps[4] + resAmps[6];
       const evenRes = resAmps[1] + resAmps[3] + resAmps[5] + resAmps[7];
       if (oddRes < evenRes * 0.3) continue;
 
+      const oddCore = Math.max(resAmps[0], resAmps[2]);
+      const useParasiteCap = isClipped && !hasHarmonicAncestor;
+      const upperCap = oddCore * 1.65;
       let salience = 0;
       for (let h = 0; h < weights.length; h += 1) {
-        salience += resAmps[h] * weights[h];
+        const amp = useParasiteCap && h >= 3 ? Math.min(resAmps[h], upperCap) : resAmps[h];
+        salience += amp * weights[h];
       }
       salience *= 1 + Math.min(5, resHarms - 1) * 0.18;
       if (expectedMidis?.has(cand.midi)) {
@@ -457,6 +527,7 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
           salience,
           resAmps,
           origAmps,
+          oddCore,
           reedKeys: cand.reedKeys,
         });
       }
@@ -468,13 +539,43 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
     for (const c of cands) {
       for (const [semi, mult] of SUBHARMONIC_RATIOS) {
         const low = bestByMidi.get(c.midi - semi);
-        if (!low) continue;
-        let unshared = 0;
-        for (let h = 1; h <= 8; h += 1) {
-          if (h % mult !== 0) unshared += low.resAmps[h - 1];
-        }
-        if (unshared > c.resAmps[0] * 0.18) {
-          c.salience *= 0.12;
+        if (low) {
+          if (isClipped && low.oddCore < c.oddCore * 0.35) continue;
+          let unshared = 0;
+          for (let h = 1; h <= 8; h += 1) {
+            if (h % mult !== 0) {
+              unshared += isClipped ? Math.min(low.resAmps[h - 1], low.oddCore * 1.65) : low.resAmps[h - 1];
+            }
+          }
+          if (unshared > c.resAmps[0] * 0.18) {
+            c.salience *= 0.12;
+          }
+        } else if (c.midi - semi >= 40) {
+          const fLow = c.f0 / mult;
+          const pLow1 = peakAround(origClean, fLow, df, 58, halfBins);
+          if (pLow1.val >= globalPeak * 0.08 && pLow1.val >= noiseFloor[pLow1.k] * 8.0) {
+            const pLowUnshared =
+              mult === 2
+                ? peakAround(origClean, 3 * fLow, df, 35, halfBins).val
+                : peakAround(origClean, 2 * fLow, df, 35, halfBins).val;
+            if (
+              pLow1.val + pLowUnshared > c.origAmps[0] * 0.25 &&
+              !hasIndependentUpperVoice(
+                origClean,
+                noiseFloor,
+                fLow,
+                mult,
+                df,
+                halfBins,
+                maxHz,
+                globalPeak,
+                clipRatio,
+                c.f0,
+              )
+            ) {
+              c.salience *= 0.08;
+            }
+          }
         }
       }
     }
@@ -512,25 +613,37 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
         }
       }
     } else {
-      if (best.salience < firstSalience * 0.075) break;
+      const minSalRatio = isClipped ? (iter >= 3 ? 0.24 : 0.14) : 0.075;
+      if (best.salience < firstSalience * minSalRatio) break;
       if (monoExplainMidi !== null && best.midi !== monoExplainMidi) {
         const diff = best.midi - monoExplainMidi;
         const mult = diff === 12 ? 2 : diff === 19 ? 3 : diff === 24 ? 4 : diff === 28 ? 5 : diff === 31 ? 6 : 0;
+        const monoF0 =
+          selected[0]?.midi === monoExplainMidi ? selected[0].frequencyHz : 440 * 2 ** ((monoExplainMidi - 69) / 12);
         if (
           !mult ||
           !hasIndependentUpperVoice(
             residual,
             noiseFloor,
-            440 * 2 ** ((monoExplainMidi - 69) / 12),
+            monoF0,
             mult,
             df,
             halfBins,
             maxHz,
             globalPeak,
+            clipRatio,
+            best.f0,
           )
         ) {
           break;
         }
+      }
+    }
+
+    const protectedMultiples = new Set();
+    for (const m of [2, 3, 4, 5, 6]) {
+      if (hasIndependentUpperVoice(residual, noiseFloor, best.f0, m, df, halfBins, maxHz, globalPeak, clipRatio)) {
+        protectedMultiples.add(m);
       }
     }
 
@@ -552,22 +665,18 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
       salience: best.salience,
       reedKeys: best.reedKeys,
       groupId: group.id,
+      clipped: isClipped,
+      _protectedMultiples: protectedMultiples,
       _peakRatio: globalPeak > 0 ? maxHarmPeak / globalPeak : 0,
       _h1Ratio: globalPeak > 0 ? best.origAmps[0] / globalPeak : 0,
     });
 
-    const protectedMultiples = new Set();
-    for (const m of [2, 3, 4, 5, 6]) {
-      if (hasIndependentUpperVoice(residual, noiseFloor, best.f0, m, df, halfBins, maxHz, globalPeak)) {
-        protectedMultiples.add(m);
-      }
-    }
-
+    const subWidth = isClipped ? 0.014 : 0.022;
     for (let h = 1; h <= 16; h += 1) {
       const fh = h * best.f0;
       if (fh >= maxHz) break;
       const kc = Math.round(fh / df);
-      const r = Math.max(2, Math.ceil((fh * 0.022) / df));
+      const r = Math.max(2, Math.ceil((fh * subWidth) / df));
       const lo = Math.max(2, kc - r);
       const hi = Math.min(halfBins, kc + r);
       let pk = 0;
@@ -607,7 +716,12 @@ function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options,
     }
   }
 
-  let score = totalSalience;
+  let remEnergy = 0;
+  for (let k = 16; k <= nyqBin; k += 1) {
+    remEnergy += residual[k] * residual[k];
+  }
+  const explainedFrac = totalCleanEnergy > 0 ? Math.max(0, 1 - remEnergy / totalCleanEnergy) : 0;
+  let score = totalSalience * (0.55 + 0.45 * explainedFrac);
   if (options.expectedTargets?.direction && options.expectedTargets.direction === group.id && selected.length > 0) {
     score *= 1.08;
   }

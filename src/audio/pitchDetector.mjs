@@ -20,8 +20,11 @@ export function detectPitchYIN(buffer, sampleRate, options = {}) {
   const tuningOffsetCents = Math.max(-100, Math.min(100, Number(options.tuningOffsetCents ?? 0) || 0));
 
   let sumSq = 0;
+  let maxAbs = 0;
   for (let i = 0; i < buffer.length; i += 1) {
     const s = buffer[i];
+    const a = Math.abs(s);
+    if (a > maxAbs) maxAbs = a;
     sumSq += s * s;
   }
   const rms = Math.sqrt(sumSq / buffer.length);
@@ -130,6 +133,7 @@ export function detectPitchYIN(buffer, sampleRate, options = {}) {
     centsOff,
     confidence,
     rms,
+    clipped: maxAbs >= 0.98,
   };
 }
 
