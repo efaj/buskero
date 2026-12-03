@@ -2276,19 +2276,21 @@ function renderLoop(timestamp) {
   if (els.calibrationDetails.open && (state.screen === 'lobby' || els.pauseDialog.open)) {
     els.micLevelMeter.value = Math.min(100, Math.round(state.latestRms * 500));
     if (state.latestPitch) {
+      const clipTag =
+        state.latestPitch.clipped || state.latestPitch.detectedPitches?.some((p) => p.clipped) ? ' · ⚠ Clipping' : '';
       if (Array.isArray(state.latestPitch.detectedPitches) && state.latestPitch.detectedPitches.length > 1) {
         const chordText = state.latestPitch.detectedPitches
           .slice(0, 4)
           .map((p) => p.noteName)
           .join(' + ');
-        els.calibrationPitchReadout.textContent = chordText;
+        els.calibrationPitchReadout.textContent = `${chordText}${clipTag}`;
       } else {
         const sign = state.latestPitch.centsOff >= 0 ? '+' : '';
         const writtenSuffix =
           state.instrumentId === 'saxophone'
             ? ` · Written ${midiToSaxNoteName(state.latestPitch.nearestMidi + (state.highwayConfig?.transposition?.writtenOffset ?? 9))}`
             : '';
-        els.calibrationPitchReadout.textContent = `${state.latestPitch.noteName} (${sign}${state.latestPitch.centsOff}¢)${writtenSuffix}`;
+        els.calibrationPitchReadout.textContent = `${state.latestPitch.noteName} (${sign}${state.latestPitch.centsOff}¢)${writtenSuffix}${clipTag}`;
       }
     } else {
       els.calibrationPitchReadout.textContent = state.micActive ? 'Listening (quiet)…' : 'Mic disabled';
