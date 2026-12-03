@@ -121,7 +121,7 @@ export class GameEngine {
   }
 
   setLatencyOffsetMs(ms) {
-    this.latencyOffsetMs = Math.max(-200, Math.min(200, Number(ms) || 0));
+    this.latencyOffsetMs = Math.max(-200, Math.min(400, Number(ms) || 0));
   }
 
   setLoopRange(startSec, endSec) {

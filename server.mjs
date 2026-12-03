@@ -3,7 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 
 const DEFAULT_ROOT = path.resolve(import.meta.dirname, process.env.STATIC_ROOT || '.');
-const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
 const DEFAULT_PORT = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
 
 const MIME_TYPES = {

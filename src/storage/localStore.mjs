@@ -70,6 +70,8 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   leadVolumePct: 60,
   leadGuideUserOverride: false,
   latencyOffsetMs: 0,
+  castReceiverAppId: '',
+  castDimLocalStage: true,
   rmsThreshold: DEFAULT_MIC_SETTINGS.rmsThreshold,
   tuningOffsetCents: DEFAULT_MIC_SETTINGS.tuningOffsetCents,
   roomFilterEnabled: DEFAULT_MIC_SETTINGS.roomFilterEnabled,
@@ -118,6 +120,12 @@ function sanitizeSongSettings(rawMap) {
     clean[songId] = entry;
   }
   return clean;
+}
+
+function sanitizeCastAppId(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return /^[A-Za-z0-9_-]{4,16}$/.test(trimmed) ? trimmed : '';
 }
 
 function sanitizeCollapsedFolders(raw) {
@@ -231,7 +239,10 @@ export function sanitizePreferences(raw = {}) {
     backingVolumePct: Math.round(clampNumber(src.backingVolumePct, 0, 100, DEFAULT_PREFERENCES.backingVolumePct)),
     leadVolumePct: Math.round(clampNumber(src.leadVolumePct, 0, 100, DEFAULT_PREFERENCES.leadVolumePct)),
     leadGuideUserOverride: Boolean(src.leadGuideUserOverride),
-    latencyOffsetMs: Math.round(clampNumber(src.latencyOffsetMs, -150, 150, DEFAULT_PREFERENCES.latencyOffsetMs)),
+    latencyOffsetMs: Math.round(clampNumber(src.latencyOffsetMs, -200, 400, DEFAULT_PREFERENCES.latencyOffsetMs)),
+    castReceiverAppId: sanitizeCastAppId(src.castReceiverAppId),
+    castDimLocalStage:
+      src.castDimLocalStage !== undefined ? Boolean(src.castDimLocalStage) : DEFAULT_PREFERENCES.castDimLocalStage,
     rmsThreshold: activeProfile.rmsThreshold,
     tuningOffsetCents: activeProfile.tuningOffsetCents,
     roomFilterEnabled: activeProfile.roomFilterEnabled,

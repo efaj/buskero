@@ -269,12 +269,21 @@ test('localStore isolates micSettings per instrument and migrates legacy flat ca
     concertinaPolyphonyMode: 'polyphonic_experimental',
     stringsPolyphonyEnabled: true,
     polyphonicPresetConstraints: false,
+    latencyOffsetMs: 320,
+    castReceiverAppId: '  ef1a139f ',
+    castDimLocalStage: false,
   });
   assert.equal(expPrefs.concertinaPolyphonyMode, 'polyphonic_experimental');
   assert.equal(expPrefs.stringsPolyphonyEnabled, true);
   assert.equal(expPrefs.polyphonicPresetConstraints, false);
+  assert.equal(expPrefs.latencyOffsetMs, 320);
+  assert.equal(expPrefs.castReceiverAppId, 'ef1a139f');
+  assert.equal(expPrefs.castDimLocalStage, false);
+  assert.equal(store.savePreferences({ latencyOffsetMs: 999, castReceiverAppId: 'bad url!' }).latencyOffsetMs, 400);
+  assert.equal(store.loadPreferences().castReceiverAppId, '');
   assert.equal(DEFAULT_PREFERENCES.stringsPolyphonyEnabled, false);
   assert.equal(DEFAULT_PREFERENCES.polyphonicPresetConstraints, true);
+  assert.equal(DEFAULT_PREFERENCES.castDimLocalStage, true);
 
   assert.notEqual(
     buildScoreKey({ songId: 'wellerman-shanty', leadTrackIndex: 0, instrumentId: 'concertina', playMode: 'realtime' }),
