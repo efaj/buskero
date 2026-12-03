@@ -648,3 +648,149 @@ export function detectPolyphonicPitches(buffer, sampleRate, options = {}) {
 }
 
 export const detectPolyphonicReeds = detectPolyphonicPitches;
+
+/**
+ * Multi-resolution polyphonic detector: uses a long (`8192` / 170ms) window for crisp
+ * bass separation alongside a short (`2048` / 42ms) tail window to drop released
+ * melody notes immediately without window smearing and catch fast high-note attacks.
+ */
+export function detectPolyphonicMultiRes(longBuffer, shortBuffer, sampleRate, options = {}) {
+  const longNotes = detectPolyphonicPitches(longBuffer, sampleRate, options);
+  if (!shortBuffer || shortBuffer.length < 1536 || !sampleRate) {
+    return longNotes;
+  }
+
+  const shortRms = computeRms(shortBuffer);
+  const rmsThreshold = Math.max(0.012, Number(options.rmsThreshold ?? 0.012) || 0.012);
+  if (shortRms < rmsThreshold) {
+    return [];
+  }
+
+  let filtered = longNotes;
+  const shortSpec = computeSpectrum(shortBuffer, sampleRate, 4096);
+  if (shortSpec.globalPeak > 1e-4 && longNotes.length >= 2) {
+    filtered = longNotes.filter((note) => {
+      if (note.midi < 65) return true;
+      const p1 = peakAround(shortSpec.origClean, note.frequencyHz, shortSpec.df, 50, shortSpec.halfBins);
+      const h1Snr = p1.val / Math.max(1e-6, shortSpec.noiseFloor[p1.k]);
+      const h1Ratio = p1.val / shortSpec.globalPeak;
+      if ((note._h1Ratio || 0) >= 0.04 && h1Snr < 2.8 && h1Ratio < note._h1Ratio * 0.14) {
+        return false;
+      }
+      let maxShortPeak = 0;
+      let bestShortSnr = 0;
+      for (let h = 1; h <= 3; h += 1) {
+        const fh = h * note.frequencyHz;
+        if (fh >= shortSpec.maxHz) break;
+        const p = peakAround(shortSpec.origClean, fh, shortSpec.df, 30, shortSpec.halfBins);
+        if (p.val > maxShortPeak) maxShortPeak = p.val;
+        const snr = p.val / Math.max(1e-6, shortSpec.noiseFloor[p.k]);
+        if (snr > bestShortSnr) bestShortSnr = snr;
+      }
+      const shortRatio = maxShortPeak / shortSpec.globalPeak;
+      const longRatio = note._peakRatio || 0.1;
+      return !(shortRatio < longRatio * 0.14 && bestShortSnr < 2.8);
+    });
+  }
+
+  const spec = resolveEffectiveSpec(options);
+  const maxVoices = Math.max(1, Math.min(6, Number(options.maxNotes ?? spec.maxVoices ?? 4) || 4));
+  if (filtered.length < maxVoices && options.isSharpOnset) {
+    const shortOpts =
+      filtered[0]?.groupId && spec.candidateGroups.length > 1
+        ? {
+            ...options,
+            constraintSpec: {
+              ...spec,
+              candidateGroups: spec.candidateGroups.filter((g) => g.id === filtered[0].groupId),
+            },
+          }
+        : options;
+    const shortNotes = detectPolyphonicPitches(shortBuffer, sampleRate, shortOpts);
+    const seen = new Set(filtered.map((n) => n.midi));
+    for (const sn of shortNotes) {
+      if (filtered.length >= maxVoices) break;
+      if (sn.midi < 67 || sn.confidence < 0.82 || seen.has(sn.midi)) continue;
+      if (spec.stringRanges && !canAssignNotesToDistinctStrings([...seen, sn.midi], spec.stringRanges)) continue;
+      seen.add(sn.midi);
+      filtered.push(sn);
+    }
+    filtered.sort((a, b) => a.midi - b.midi);
+  }
+
+  return filtered;
+}
+
+/**
+ * 2-of-3 hop temporal hysteresis tracker: blocks single-frame harmonic ghosts,
+ * immediately confirms strong attacks (>=0.86 confidence or RMS onset jump),
+ * and bridges 1-frame free-reed beating dropouts without lagging chord changes.
+ */
+export function createPolyphonicTracker() {
+  let history = [];
+  let prevRms = 0;
+
+  function reset() {
+    history = [];
+    prevRms = 0;
+  }
+
+  function update(detectedNotes, rms, { rmsThreshold = 0.012 } = {}) {
+    if (!Number.isFinite(rms) || rms < rmsThreshold) {
+      reset();
+      return [];
+    }
+
+    const currentMap = new Map();
+    if (Array.isArray(detectedNotes)) {
+      for (const note of detectedNotes) {
+        if (note && Number.isFinite(note.midi)) {
+          currentMap.set(note.midi, note);
+        }
+      }
+    }
+
+    const sharpOnset = prevRms > 0 && rms > prevRms * 1.85;
+    if (sharpOnset) {
+      history = [currentMap];
+    } else {
+      history.push(currentMap);
+      if (history.length > 3) {
+        history.shift();
+      }
+    }
+
+    const len = history.length;
+    const candidateMidis = new Set();
+    for (const map of history) {
+      for (const midi of map.keys()) candidateMidis.add(midi);
+    }
+
+    const emitted = [];
+    for (const midi of candidateMidis) {
+      const currNote = currentMap.get(midi);
+      let count = 0;
+      for (const map of history) {
+        if (map.has(midi)) count += 1;
+      }
+
+      if (currNote) {
+        if (currNote.confidence >= 0.86 || count >= 2) {
+          emitted.push(currNote);
+        }
+      } else if (len >= 3 && rms >= prevRms * 0.72) {
+        const h1 = history[len - 2].get(midi);
+        const h2 = history[len - 3].get(midi);
+        if (h1 && h2) {
+          emitted.push(h1);
+        }
+      }
+    }
+
+    prevRms = rms;
+    emitted.sort((a, b) => a.midi - b.midi);
+    return emitted;
+  }
+
+  return { update, reset };
+}
