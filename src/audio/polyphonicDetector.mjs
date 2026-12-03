@@ -1,17 +1,17 @@
+import { buildPolyphonicConstraintSpec, canAssignNotesToDistinctStrings } from '../instruments/polyphonicSpec.mjs';
 import { midiToNoteName } from '../midi/midiParser.mjs';
 
-const FFT_SIZE = 8192;
-const HALF_BINS = FFT_SIZE / 2;
-const REED_WEIGHTS = [1.0, 0.9, 0.95, 0.82, 0.72, 0.6, 0.48, 0.38];
+const DEFAULT_WEIGHTS = [1.0, 0.9, 0.95, 0.82, 0.72, 0.6, 0.48, 0.38];
 const SUBHARMONIC_RATIOS = [
   [12, 2],
   [19, 3],
   [24, 4],
   [28, 5],
+  [31, 6],
 ];
 
 const hannWindowCache = new Map();
-let fftTables = null;
+const fftTableCache = new Map();
 
 function getHannWindow(length) {
   let win = hannWindowCache.get(length);
@@ -30,11 +30,14 @@ function getHannWindow(length) {
   return win;
 }
 
-function getFftTables() {
-  if (fftTables) return fftTables;
-  const bitRev = new Uint16Array(FFT_SIZE);
-  const bits = Math.log2(FFT_SIZE);
-  for (let i = 0; i < FFT_SIZE; i += 1) {
+function getFftTables(fftSize = 8192) {
+  const cached = fftTableCache.get(fftSize);
+  if (cached) return cached;
+
+  const halfBins = fftSize / 2;
+  const bitRev = new Uint16Array(fftSize);
+  const bits = Math.log2(fftSize);
+  for (let i = 0; i < fftSize; i += 1) {
     let rev = 0;
     let x = i;
     for (let b = 0; b < bits; b += 1) {
@@ -44,39 +47,42 @@ function getFftTables() {
     bitRev[i] = rev;
   }
 
-  const cosTable = new Float64Array(FFT_SIZE / 2);
-  const sinTable = new Float64Array(FFT_SIZE / 2);
-  for (let i = 0; i < FFT_SIZE / 2; i += 1) {
-    const angle = (-2 * Math.PI * i) / FFT_SIZE;
+  const cosTable = new Float64Array(halfBins);
+  const sinTable = new Float64Array(halfBins);
+  for (let i = 0; i < halfBins; i += 1) {
+    const angle = (-2 * Math.PI * i) / fftSize;
     cosTable[i] = Math.cos(angle);
     sinTable[i] = Math.sin(angle);
   }
 
-  fftTables = {
+  const tables = {
+    fftSize,
+    halfBins,
     bitRev,
     cosTable,
     sinTable,
-    real: new Float64Array(FFT_SIZE),
-    imag: new Float64Array(FFT_SIZE),
-    mag: new Float64Array(HALF_BINS + 1),
-    origClean: new Float64Array(HALF_BINS + 1),
-    residual: new Float64Array(HALF_BINS + 1),
-    noiseFloor: new Float64Array(HALF_BINS + 1),
+    real: new Float64Array(fftSize),
+    imag: new Float64Array(fftSize),
+    mag: new Float64Array(halfBins + 1),
+    origClean: new Float64Array(halfBins + 1),
+    residual: new Float64Array(halfBins + 1),
+    noiseFloor: new Float64Array(halfBins + 1),
     sortScratch: new Float64Array(65),
   };
-  return fftTables;
+  fftTableCache.set(fftSize, tables);
+  return tables;
 }
 
-function computeFastTrimmedFloor(mag, nyqBin, noiseFloor, sortScratch) {
+function computeFastTrimmedFloor(mag, nyqBin, halfBins, noiseFloor, sortScratch) {
   noiseFloor.fill(0);
   const step = 8;
-  const limit = Math.min(HALF_BINS, nyqBin + 32);
+  const limit = Math.min(halfBins, nyqBin + 32);
   let prevAnchorK = 0;
   let prevVal = 0;
 
   for (let k = 0; k <= limit; k += step) {
     const lo = Math.max(2, k - 30);
-    const hi = Math.min(HALF_BINS, k + 30);
+    const hi = Math.min(halfBins, k + 30);
     let len = 0;
     for (let b = lo; b <= hi; b += 1) {
       sortScratch[len] = mag[b];
@@ -100,25 +106,37 @@ function computeFastTrimmedFloor(mag, nyqBin, noiseFloor, sortScratch) {
     prevAnchorK = k;
     prevVal = val;
   }
-  for (let j = prevAnchorK + 1; j <= HALF_BINS; j += 1) {
+  for (let j = prevAnchorK + 1; j <= halfBins; j += 1) {
     noiseFloor[j] = prevVal;
   }
 }
 
-function computeSpectrum(buffer, sampleRate) {
-  const tables = getFftTables();
-  const { bitRev, cosTable, sinTable, real, imag, mag, origClean, residual, noiseFloor, sortScratch } = tables;
+export function computeRms(buffer) {
+  if (!buffer || buffer.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    const s = buffer[i];
+    sumSq += s * s;
+  }
+  return Math.sqrt(sumSq / buffer.length);
+}
+
+export function computeSpectrum(buffer, sampleRate, fftSize = 8192) {
+  const tables = getFftTables(fftSize);
+  const { halfBins, bitRev, cosTable, sinTable, real, imag, mag, origClean, residual, noiseFloor, sortScratch } =
+    tables;
 
   real.fill(0);
   imag.fill(0);
 
-  const copyLen = Math.min(buffer.length, FFT_SIZE);
+  const copyLen = Math.min(buffer.length, fftSize);
+  const srcStart = Math.max(0, buffer.length - copyLen);
   const win = getHannWindow(copyLen);
   for (let i = 0; i < copyLen; i += 1) {
-    real[i] = buffer[i] * win[i];
+    real[i] = buffer[srcStart + i] * win[i];
   }
 
-  for (let i = 0; i < FFT_SIZE; i += 1) {
+  for (let i = 0; i < fftSize; i += 1) {
     const j = bitRev[i];
     if (j > i) {
       const tmpR = real[i];
@@ -127,10 +145,10 @@ function computeSpectrum(buffer, sampleRate) {
     }
   }
 
-  for (let size = 2; size <= FFT_SIZE; size <<= 1) {
+  for (let size = 2; size <= fftSize; size <<= 1) {
     const half = size >> 1;
-    const step = FFT_SIZE / size;
-    for (let start = 0; start < FFT_SIZE; start += size) {
+    const step = fftSize / size;
+    for (let start = 0; start < fftSize; start += size) {
       let tableIdx = 0;
       for (let k = start; k < start + half; k += 1) {
         const cos = cosTable[tableIdx];
@@ -147,36 +165,39 @@ function computeSpectrum(buffer, sampleRate) {
     }
   }
 
-  const df = sampleRate / FFT_SIZE;
+  const df = sampleRate / fftSize;
   const norm = 2.0 / Math.max(1, win._sum);
-  const nyqBin = Math.min(HALF_BINS - 2, Math.floor(4800 / df));
-  for (let k = 0; k <= HALF_BINS; k += 1) {
+  const maxHz = Math.min(sampleRate * 0.46, 8400);
+  const nyqBin = Math.min(halfBins - 2, Math.floor(maxHz / df));
+  for (let k = 0; k <= halfBins; k += 1) {
     mag[k] = Math.hypot(real[k], imag[k]) * norm;
   }
 
-  computeFastTrimmedFloor(mag, nyqBin, noiseFloor, sortScratch);
+  computeFastTrimmedFloor(mag, nyqBin, halfBins, noiseFloor, sortScratch);
 
   let globalPeak = 0;
-  const fillLimit = Math.min(HALF_BINS, nyqBin + 16);
+  let totalCleanEnergy = 0;
+  const fillLimit = Math.min(halfBins, nyqBin + 16);
   for (let k = 0; k <= fillLimit; k += 1) {
     const c = Math.max(0, mag[k] - noiseFloor[k] * 2.2);
     origClean[k] = c;
     residual[k] = c;
-    if (k >= 16 && k <= nyqBin && c > globalPeak) {
-      globalPeak = c;
+    if (k >= 16 && k <= nyqBin) {
+      if (c > globalPeak) globalPeak = c;
+      totalCleanEnergy += c * c;
     }
   }
-  if (fillLimit < HALF_BINS) {
+  if (fillLimit < halfBins) {
     origClean.fill(0, fillLimit + 1);
     residual.fill(0, fillLimit + 1);
   }
 
-  return { origClean, residual, noiseFloor, nyqBin, globalPeak, df };
+  return { origClean, residual, noiseFloor, nyqBin, maxHz, globalPeak, totalCleanEnergy, df, halfBins };
 }
 
-function peakAround(arr, fTarget, df, halfCents = 48) {
-  const kLo = Math.max(2, Math.floor((fTarget * 2 ** (-halfCents / 1200)) / df));
-  const kHi = Math.min(HALF_BINS - 2, Math.ceil((fTarget * 2 ** (halfCents / 1200)) / df));
+function peakAroundWindow(arr, fTarget, df, minCents, maxCents, halfBins) {
+  const kLo = Math.max(2, Math.floor((fTarget * 2 ** (minCents / 1200)) / df));
+  const kHi = Math.max(kLo, Math.min(halfBins - 2, Math.ceil((fTarget * 2 ** (maxCents / 1200)) / df)));
   let bestK = kLo;
   let bestVal = arr[kLo];
   for (let k = kLo + 1; k <= kHi; k += 1) {
@@ -188,8 +209,12 @@ function peakAround(arr, fTarget, df, halfCents = 48) {
   return { k: bestK, val: bestVal };
 }
 
-function refineBin(arr, k, df) {
-  if (k <= 1 || k >= HALF_BINS - 1) {
+function peakAround(arr, fTarget, df, halfCents = 46, halfBins = 4096) {
+  return peakAroundWindow(arr, fTarget, df, -halfCents, halfCents, halfBins);
+}
+
+function refineBin(arr, k, df, halfBins = 4096) {
+  if (k <= 1 || k >= halfBins - 1) {
     return k * df;
   }
   let pk = k;
@@ -237,140 +262,212 @@ function checkMonophonicPeriodicity(buffer, sampleRate, topCandidates) {
   return bestConf >= 0.93 ? bestMidi : null;
 }
 
-/**
- * Experimental zero-dependency polyphonic pitch detector tailored for acoustic
- * Anglo Concertina free-reed chords (`h1..h12` formant comb, trimmed lower-half
- * noise whitening, subharmonic dominance suppression, and octave-safe subtraction).
- * @param {Float32Array} buffer
- * @param {number} sampleRate
- * @param {object} [options]
- */
-export function detectPolyphonicReeds(buffer, sampleRate, options = {}) {
-  if (!buffer || buffer.length < 1024 || !sampleRate) return [];
+function hasIndependentUpperVoice(residual, noiseFloor, fLow, mult, df, halfBins, maxHz, globalPeak) {
+  const pUp1 = peakAround(residual, mult * fLow, df, 42, halfBins);
+  const fUp = pUp1.val > 0 ? refineBin(residual, pUp1.k, df, halfBins) : mult * fLow;
+  let oddExcess = 0;
+  let totalExcess = 0;
 
-  const rmsThreshold = Math.max(0.012, Number(options.rmsThreshold ?? 0.012) || 0.012);
-  const tuningOffsetCents = Math.max(-100, Math.min(100, Number(options.tuningOffsetCents ?? 0) || 0));
-  const midiOffsets = options.midiOffsets ?? null;
-  const weights =
-    Array.isArray(options.harmonicWeights) && options.harmonicWeights.length === REED_WEIGHTS.length
-      ? options.harmonicWeights
-      : REED_WEIGHTS;
-  const maxNotes = Math.max(1, Math.min(6, Math.round(Number(options.maxNotes ?? 4) || 4)));
-  const minMidi = options.minMidi ?? 48;
-  const maxMidi = options.maxMidi ?? 96;
-
-  let sumSq = 0;
-  for (let i = 0; i < buffer.length; i += 1) {
-    const s = buffer[i];
-    sumSq += s * s;
-  }
-  const rms = Math.sqrt(sumSq / buffer.length);
-  if (rms < rmsThreshold) return [];
-
-  const { origClean, residual, noiseFloor, globalPeak, df } = computeSpectrum(buffer, sampleRate);
-  if (globalPeak <= 1e-4) return [];
-
-  let yinMonoMidi = null;
-  let yinHighConf = false;
-  if (options.yinPitch !== undefined) {
-    const yin = options.yinPitch;
-    if (yin && yin.confidence >= 0.93 && yin.nearestMidi >= minMidi && yin.nearestMidi <= maxMidi) {
-      yinMonoMidi = yin.nearestMidi;
-      yinHighConf = yin.confidence >= 0.96;
+  for (let u = 2; u <= 7; u += 1) {
+    const hLow = u * mult;
+    const fu = u * fUp;
+    if (fu >= maxHz) break;
+    const pu = peakAround(residual, fu, df, 20, halfBins);
+    if (pu.val < noiseFloor[pu.k] * 3.6 || pu.val < globalPeak * 0.012) continue;
+    const fL = (hLow - 1) * fLow;
+    const fR = (hLow + 1) * fLow;
+    const vL = fL < maxHz ? peakAround(residual, fL, df, 22, halfBins).val : 0;
+    const vR = fR < maxHz ? peakAround(residual, fR, df, 22, halfBins).val : 0;
+    const neighborPred = 0.68 * (vL + vR);
+    if (pu.val > Math.max(neighborPred * 1.65, globalPeak * 0.018)) {
+      totalExcess += 1;
+      if (u % 2 === 1) oddExcess += 1;
     }
   }
+  return oddExcess >= 1 && totalExcess >= 2;
+}
+
+function resolveEffectiveSpec(options) {
+  if (options.constraintSpec && Array.isArray(options.constraintSpec.candidateGroups)) {
+    return options.constraintSpec;
+  }
+  if (options.presetConstraintsEnabled !== undefined || options.instrumentId !== undefined) {
+    return buildPolyphonicConstraintSpec(options);
+  }
+  const minMidi = options.minMidi ?? 48;
+  const maxMidi = options.maxMidi ?? 96;
+  const midiOffsets = options.midiOffsets ?? null;
+  const tuningOffsetCents = Math.max(-100, Math.min(100, Number(options.tuningOffsetCents ?? 0) || 0));
+  const candidates = [];
+  for (let midi = minMidi; midi <= maxMidi; midi += 1) {
+    const rawOff = midiOffsets ? midiOffsets[midi] : undefined;
+    const offsetCents = Number.isFinite(Number(rawOff)) ? Number(rawOff) : tuningOffsetCents;
+    candidates.push({
+      midi,
+      offsetCents,
+      minCents: -48,
+      maxCents: 48,
+      reedKeys: null,
+    });
+  }
+  return {
+    mode: 'legacy_chromatic',
+    maxVoices: Math.max(1, Math.min(6, Math.round(Number(options.maxNotes ?? 4) || 4))),
+    harmonicWeights:
+      Array.isArray(options.harmonicWeights) && options.harmonicWeights.length === DEFAULT_WEIGHTS.length
+        ? options.harmonicWeights
+        : DEFAULT_WEIGHTS,
+    stringRanges: null,
+    candidateGroups: [{ id: 'chromatic', candidates }],
+  };
+}
+
+function solveCandidateGroup(spectrum, buffer, sampleRate, group, spec, options, cloneResidual) {
+  const { origClean, noiseFloor, nyqBin, maxHz, globalPeak, totalCleanEnergy, df, halfBins } = spectrum;
+  const residual = cloneResidual ? new Float64Array(origClean) : spectrum.residual;
+  const weights =
+    Array.isArray(options.harmonicWeights) && options.harmonicWeights.length === DEFAULT_WEIGHTS.length
+      ? options.harmonicWeights
+      : Array.isArray(spec.harmonicWeights) && spec.harmonicWeights.length === DEFAULT_WEIGHTS.length
+        ? spec.harmonicWeights
+        : DEFAULT_WEIGHTS;
+  const maxNotes = Math.max(
+    1,
+    Math.min(6, Math.round(Number(options.maxNotes ?? spec.maxVoices ?? 4) || spec.maxVoices || 4)),
+  );
+  const stringRanges = spec.stringRanges ?? null;
+  const expectedMidis =
+    Array.isArray(options.expectedTargets?.midis) && options.expectedTargets.midis.length > 0
+      ? new Set(options.expectedTargets.midis)
+      : null;
 
   const selected = [];
   const used = new Set();
   let firstSalience = 0;
+  let monoExplainMidi = null;
+  let totalSalience = 0;
 
   for (let iter = 0; iter < maxNotes; iter += 1) {
-    const cands = [];
-    for (let midi = minMidi; midi <= maxMidi; midi += 1) {
-      if (used.has(midi)) continue;
-      if (yinMonoMidi !== null) {
-        if (iter === 0 && yinHighConf && midi !== yinMonoMidi && Math.abs(midi - yinMonoMidi) !== 12) continue;
-        if (iter > 0 && Math.abs(midi - yinMonoMidi) !== 12) continue;
+    const bestByMidi = new Map();
+
+    for (const cand of group.candidates) {
+      if (used.has(cand.midi)) continue;
+      if (stringRanges && !canAssignNotesToDistinctStrings([...used, cand.midi], stringRanges)) continue;
+
+      const expectedF0 = 440 * 2 ** ((cand.midi - 69 + cand.offsetCents / 100) / 12);
+      const p1Res = peakAroundWindow(residual, expectedF0, df, cand.minCents, cand.maxCents, halfBins);
+      const hasHarmonicAncestor =
+        used.has(cand.midi - 12) ||
+        used.has(cand.midi - 19) ||
+        used.has(cand.midi - 24) ||
+        used.has(cand.midi - 28) ||
+        used.has(cand.midi - 31);
+      const snrMin = hasHarmonicAncestor ? 3.0 : cand.midi >= 84 ? 5.0 : cand.midi <= 55 ? 5.8 : 4.2;
+      const minPeakFrac = hasHarmonicAncestor ? 0.007 : 0.022;
+      const p1Strong = p1Res.val >= globalPeak * minPeakFrac && p1Res.val >= noiseFloor[p1Res.k] * snrMin;
+
+      let f0 = 0;
+      if (p1Strong) {
+        if (used.has(cand.midi - 1) || used.has(cand.midi + 1)) {
+          const origPk = peakAroundWindow(origClean, expectedF0, df, cand.minCents, cand.maxCents, halfBins);
+          const ok = origPk.k;
+          const isLocalOrigMax =
+            ok > 1 && ok < halfBins - 1 && origClean[ok] >= origClean[ok - 1] && origClean[ok] >= origClean[ok + 1];
+          if (!isLocalOrigMax) continue;
+        }
+        f0 = refineBin(residual, p1Res.k, df, halfBins);
+      } else if (hasHarmonicAncestor) {
+        const p3 =
+          3 * expectedF0 < maxHz
+            ? peakAroundWindow(residual, 3 * expectedF0, df, cand.minCents, cand.maxCents, halfBins)
+            : { val: 0, k: 2 };
+        const p4 =
+          4 * expectedF0 < maxHz
+            ? peakAroundWindow(residual, 4 * expectedF0, df, cand.minCents, cand.maxCents, halfBins)
+            : { val: 0, k: 2 };
+        const anchor = p3.val >= p4.val ? { p: p3, h: 3 } : { p: p4, h: 4 };
+        if (anchor.p.val >= globalPeak * 0.035 && anchor.p.val >= noiseFloor[anchor.p.k] * 5.0) {
+          f0 = refineBin(residual, anchor.p.k, df, halfBins) / anchor.h;
+        }
       }
+      if (f0 <= 0) continue;
 
-      const rawNoteOffset = midiOffsets ? midiOffsets[midi] : undefined;
-      const noteOffsetCents = Number.isFinite(Number(rawNoteOffset)) ? Number(rawNoteOffset) : tuningOffsetCents;
-      const expectedF0 = 440 * 2 ** ((midi - 69 + noteOffsetCents / 100) / 12);
-      const p1Res = peakAround(residual, expectedF0, df, 48);
-      const hasLowerOctaveSelected = used.has(midi - 12);
-      const isYinPrimary = iter === 0 && yinHighConf && midi === yinMonoMidi;
-      const snrMin = isYinPrimary ? 2.0 : midi >= 84 ? 7.5 : midi <= 55 ? 6.0 : 4.2;
-      const minPeakFrac = isYinPrimary ? 0.005 : hasLowerOctaveSelected ? 0.01 : 0.025;
-      if (p1Res.val < globalPeak * minPeakFrac || p1Res.val < noiseFloor[p1Res.k] * snrMin) continue;
-
-      const f0 = refineBin(residual, p1Res.k, df);
       const rawMidiFloat = 69 + 12 * Math.log2(f0 / 440);
-      const midiFloat = rawMidiFloat - noteOffsetCents / 100;
-      const centsOff = Math.round((midiFloat - midi) * 100);
-      if (Math.abs(centsOff) > 48) continue;
+      const midiFloat = rawMidiFloat - cand.offsetCents / 100;
+      const centsOff = Math.round((midiFloat - cand.midi) * 100);
+      if (centsOff < cand.minCents || centsOff > cand.maxCents) continue;
 
-      const resAmps = new Float64Array(12);
-      const origAmps = new Float64Array(12);
+      const resAmps = new Float64Array(10);
+      const origAmps = new Float64Array(10);
       resAmps[0] = p1Res.val;
-      origAmps[0] = peakAround(origClean, f0, df, 46).val;
-      let resHarms = 1;
-      let origHarms = 1;
+      origAmps[0] = peakAround(origClean, f0, df, 22, halfBins).val;
+      let resHarms = p1Strong ? 1 : 0;
+      let origHarms = origAmps[0] > noiseFloor[p1Res.k] * 3.5 ? 1 : 0;
+      let lowOrderResHarms = 0;
+      let highUnmaskedHarms = 0;
 
-      for (let h = 2; h <= 12; h += 1) {
+      for (let h = 2; h <= 10; h += 1) {
         const fh = h * f0;
-        if (fh >= sampleRate * 0.46) break;
-        const pr = peakAround(residual, fh, df, 46);
-        const po = peakAround(origClean, fh, df, 46);
+        if (fh >= maxHz) break;
+        const pr = peakAround(residual, fh, df, 20, halfBins);
+        const po = peakAround(origClean, fh, df, 20, halfBins);
         resAmps[h - 1] = pr.val;
         origAmps[h - 1] = po.val;
-        if (pr.val > noiseFloor[pr.k] * 3.0 && pr.val > globalPeak * 0.01) resHarms += 1;
-        if (po.val > noiseFloor[po.k] * 3.5 && po.val > globalPeak * 0.015) origHarms += 1;
+        if (pr.val > noiseFloor[pr.k] * 3.0 && pr.val > globalPeak * 0.008) {
+          resHarms += 1;
+          if (h <= 4) lowOrderResHarms += 1;
+          if (h >= 3 && h <= 6 && pr.val > globalPeak * 0.025) highUnmaskedHarms += 1;
+        }
+        if (po.val > noiseFloor[po.k] * 3.5 && po.val > globalPeak * 0.012) {
+          origHarms += 1;
+        }
       }
 
-      if (origHarms < (midi <= 78 ? 3 : 2)) continue;
-      if (midi >= 78 && resHarms < 2) continue;
-      if (
-        midi >= 72 &&
-        midi < 78 &&
-        resHarms < 2 &&
-        !(hasLowerOctaveSelected && origHarms >= 3 && p1Res.val > noiseFloor[p1Res.k] * 4.5)
-      ) {
-        continue;
-      }
-      if (midi < 72 && resHarms < 2 && (origHarms < 4 || p1Res.val < noiseFloor[p1Res.k] * 6.0)) continue;
+      if (!p1Strong && (highUnmaskedHarms < 3 || resHarms < 3)) continue;
+      if (origHarms < (cand.midi <= 78 ? 3 : 2)) continue;
+      if (resHarms < 2 || lowOrderResHarms < 1) continue;
 
-      const oddOrig = origAmps[0] + origAmps[2] + origAmps[4] + origAmps[6];
-      const evenOrig = origAmps[1] + origAmps[3] + origAmps[5] + origAmps[7];
-      if (oddOrig < evenOrig * 0.25) continue;
+      const oddRes = resAmps[0] + resAmps[2] + resAmps[4] + resAmps[6];
+      const evenRes = resAmps[1] + resAmps[3] + resAmps[5] + resAmps[7];
+      if (oddRes < evenRes * 0.3) continue;
 
       let salience = 0;
       for (let h = 0; h < weights.length; h += 1) {
-        salience += (resAmps[h] + (h >= 1 ? origAmps[h] * 0.18 : 0)) * weights[h];
+        salience += resAmps[h] * weights[h];
       }
-      salience *= 1 + Math.min(5, origHarms - 1) * 0.14;
-      if (iter === 0 && yinHighConf && midi === yinMonoMidi && p1Res.val > noiseFloor[p1Res.k] * 4.2) {
-        salience *= 1.35;
+      salience *= 1 + Math.min(5, resHarms - 1) * 0.18;
+      if (expectedMidis?.has(cand.midi)) {
+        salience *= 1.18;
       }
 
-      cands.push({
-        midi,
-        k1: p1Res.k,
-        f0,
-        rawMidiFloat,
-        midiFloat,
-        centsOff,
-        salience,
-        resAmps,
-        origAmps,
-      });
+      const prevBestForMidi = bestByMidi.get(cand.midi);
+      if (
+        !prevBestForMidi ||
+        salience > prevBestForMidi.salience ||
+        (Math.abs(salience - prevBestForMidi.salience) < 1e-6 &&
+          Math.abs(centsOff) < Math.abs(prevBestForMidi.centsOff))
+      ) {
+        bestByMidi.set(cand.midi, {
+          midi: cand.midi,
+          k1: p1Res.k,
+          f0,
+          rawMidiFloat,
+          midiFloat,
+          centsOff,
+          salience,
+          resAmps,
+          origAmps,
+          reedKeys: cand.reedKeys,
+        });
+      }
     }
 
+    const cands = Array.from(bestByMidi.values());
     if (cands.length === 0) break;
 
-    const byMidi = new Map(cands.map((c) => [c.midi, c]));
     for (const c of cands) {
       for (const [semi, mult] of SUBHARMONIC_RATIOS) {
-        const low = byMidi.get(c.midi - semi);
+        const low = bestByMidi.get(c.midi - semi);
         if (!low) continue;
         let unshared = 0;
         for (let h = 1; h <= 8; h += 1) {
@@ -384,19 +481,65 @@ export function detectPolyphonicReeds(buffer, sampleRate, options = {}) {
 
     cands.sort((a, b) => b.salience - a.salience);
     const best = cands[0];
+
     if (iter === 0) {
       firstSalience = best.salience;
-      if (options.yinPitch === undefined) {
-        yinMonoMidi = checkMonophonicPeriodicity(buffer, sampleRate, cands.slice(0, 3));
+      let candidateMonoMidi = null;
+      if (options.yinPitch !== undefined) {
+        const yin = options.yinPitch;
+        if (yin && yin.confidence >= 0.94 && yin.nearestMidi === best.midi) {
+          candidateMonoMidi = best.midi;
+        }
+      } else {
+        const acfMono = checkMonophonicPeriodicity(buffer, sampleRate, cands.slice(0, 3));
+        if (acfMono === best.midi) {
+          candidateMonoMidi = best.midi;
+        }
       }
-    } else if (best.salience < firstSalience * 0.1) {
-      break;
+      if (candidateMonoMidi !== null && totalCleanEnergy > 0) {
+        let explainedEnergy = 0;
+        for (let h = 1; h <= 14; h += 1) {
+          const fh = h * best.f0;
+          if (fh >= maxHz) break;
+          const kc = Math.round(fh / df);
+          const r = Math.max(3, Math.ceil((fh * 0.025) / df));
+          for (let b = Math.max(2, kc - r); b <= Math.min(nyqBin, kc + r); b += 1) {
+            explainedEnergy += origClean[b] * origClean[b];
+          }
+        }
+        if (explainedEnergy / totalCleanEnergy >= 0.92) {
+          monoExplainMidi = candidateMonoMidi;
+        }
+      }
+    } else {
+      if (best.salience < firstSalience * 0.075) break;
+      if (monoExplainMidi !== null && best.midi !== monoExplainMidi) {
+        const diff = best.midi - monoExplainMidi;
+        const mult = diff === 12 ? 2 : diff === 19 ? 3 : diff === 24 ? 4 : diff === 28 ? 5 : diff === 31 ? 6 : 0;
+        if (
+          !mult ||
+          !hasIndependentUpperVoice(
+            residual,
+            noiseFloor,
+            440 * 2 ** ((monoExplainMidi - 69) / 12),
+            mult,
+            df,
+            halfBins,
+            maxHz,
+            globalPeak,
+          )
+        ) {
+          break;
+        }
+      }
     }
 
     const snr = best.resAmps[0] / Math.max(1e-6, best.resAmps[0] + noiseFloor[best.k1] * 2.0);
     const confidence = Math.max(0.45, Math.min(0.99, snr));
+    const maxHarmPeak = Math.max(best.resAmps[0], best.resAmps[1], best.resAmps[2]);
 
     used.add(best.midi);
+    totalSalience += best.salience;
     selected.push({
       midi: best.midi,
       nearestMidi: best.midi,
@@ -406,35 +549,55 @@ export function detectPolyphonicReeds(buffer, sampleRate, options = {}) {
       midiFloat: best.midiFloat,
       centsOff: best.centsOff,
       confidence,
+      salience: best.salience,
+      reedKeys: best.reedKeys,
+      groupId: group.id,
+      _peakRatio: globalPeak > 0 ? maxHarmPeak / globalPeak : 0,
+      _h1Ratio: globalPeak > 0 ? best.origAmps[0] / globalPeak : 0,
     });
 
-    const oddSum = best.origAmps[0] + best.origAmps[2] + best.origAmps[4] + 1e-9;
-    const evenSum = best.origAmps[1] + best.origAmps[3] + best.origAmps[5];
-    const minH2Ratio = best.midi <= 67 ? 0.72 : 1.38;
-    const capH2 = best.origAmps[0] * (best.midi <= 67 ? 0.7 : 1.35);
-    const hasOctaveEvidence =
-      best.origAmps[1] > best.origAmps[0] * minH2Ratio &&
-      (evenSum / oddSum > 0.72 || best.origAmps[5] > (best.origAmps[4] + best.origAmps[6]) * 0.85);
+    const protectedMultiples = new Set();
+    for (const m of [2, 3, 4, 5, 6]) {
+      if (hasIndependentUpperVoice(residual, noiseFloor, best.f0, m, df, halfBins, maxHz, globalPeak)) {
+        protectedMultiples.add(m);
+      }
+    }
 
-    for (let h = 1; h <= 14; h += 1) {
+    for (let h = 1; h <= 16; h += 1) {
       const fh = h * best.f0;
-      if (fh >= sampleRate * 0.46) break;
+      if (fh >= maxHz) break;
       const kc = Math.round(fh / df);
-      const r = Math.max(3, Math.ceil((fh * 0.032) / df));
+      const r = Math.max(2, Math.ceil((fh * 0.022) / df));
       const lo = Math.max(2, kc - r);
-      const hi = Math.min(HALF_BINS, kc + r);
+      const hi = Math.min(halfBins, kc + r);
       let pk = 0;
       for (let b = lo; b <= hi; b += 1) {
         if (residual[b] > pk) pk = residual[b];
       }
       if (pk <= 0) continue;
 
+      let isProtected = false;
+      for (const m of protectedMultiples) {
+        if (h % m === 0) {
+          isProtected = true;
+          break;
+        }
+      }
+
       let cap = Infinity;
-      if (hasOctaveEvidence && h % 2 === 0 && h <= 12) {
-        if (h === 2) {
-          cap = Math.min(capH2, pk * 0.6);
-        } else {
-          cap = ((best.origAmps[h - 2] ?? 0) + (best.origAmps[h] ?? 0)) * 0.62;
+      if (isProtected) {
+        const fL = (h - 1) * best.f0;
+        const fR = (h + 1) * best.f0;
+        const vL = h > 1 && fL < maxHz ? peakAround(residual, fL, df, 22, halfBins).val : best.resAmps[0];
+        const vR = fR < maxHz ? peakAround(residual, fR, df, 22, halfBins).val : 0;
+        cap = Math.min(pk * 0.58, (vL + vR) * 0.58);
+      } else if (h >= 8) {
+        const fL = (h - 1) * best.f0;
+        const fR = (h + 1) * best.f0;
+        const vL = fL < maxHz ? peakAround(residual, fL, df, 22, halfBins).val : 0;
+        const vR = fR < maxHz ? peakAround(residual, fR, df, 22, halfBins).val : 0;
+        if (pk > (vL + vR) * 2.2 + globalPeak * 0.02) {
+          cap = (vL + vR) * 0.65;
         }
       }
       const scale = Math.min(1, cap / pk);
@@ -444,6 +607,44 @@ export function detectPolyphonicReeds(buffer, sampleRate, options = {}) {
     }
   }
 
-  selected.sort((a, b) => a.midi - b.midi);
-  return selected;
+  let score = totalSalience;
+  if (options.expectedTargets?.direction && options.expectedTargets.direction === group.id && selected.length > 0) {
+    score *= 1.08;
+  }
+  return { groupId: group.id, notes: selected, score };
 }
+
+/**
+ * Polyphonic pitch detector supporting instrument-aware preset constraints
+ * (Concertina push/pull reeds, Strings double stops, Wind) and unconstrained
+ * 40..96 chromatic fallback for any external acoustic instrument.
+ * @param {Float32Array} buffer
+ * @param {number} sampleRate
+ * @param {object} [options]
+ */
+export function detectPolyphonicPitches(buffer, sampleRate, options = {}) {
+  if (!buffer || buffer.length < 1024 || !sampleRate) return [];
+  const rmsThreshold = Math.max(0.012, Number(options.rmsThreshold ?? 0.012) || 0.012);
+  if (computeRms(buffer) < rmsThreshold) return [];
+
+  const spectrum = computeSpectrum(buffer, sampleRate, 8192);
+  if (spectrum.globalPeak <= 1e-4) return [];
+
+  const spec = resolveEffectiveSpec(options);
+  const groups = spec.candidateGroups;
+  const cloneResidual = groups.length > 1;
+
+  let winningResult = null;
+  for (let i = 0; i < groups.length; i += 1) {
+    const result = solveCandidateGroup(spectrum, buffer, sampleRate, groups[i], spec, options, cloneResidual);
+    if (!winningResult || result.score > winningResult.score) {
+      winningResult = result;
+    }
+  }
+
+  const notes = winningResult?.notes ?? [];
+  notes.sort((a, b) => a.midi - b.midi);
+  return notes;
+}
+
+export const detectPolyphonicReeds = detectPolyphonicPitches;
