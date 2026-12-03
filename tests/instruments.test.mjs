@@ -79,6 +79,20 @@ test('Strings highway maps 7 finger lanes, full-width open bars, 5-string CGDAE,
   assert.equal(violaHigh.primaryLane, 6);
   assert.equal(violaHigh.badgeText, 'A');
   assert.equal(violaHigh.secondaryBadge, '↑+5');
+
+  // Double stop sequence allocation: simultaneous A4 (69) + C5 (72) shifts A4 onto D string (4th finger)
+  const doubleStopSeq = mapTrackNotesToHighway(
+    'strings',
+    [
+      { midi: 69, startTime: 0, duration: 0.5, endTime: 0.5 },
+      { midi: 72, startTime: 0, duration: 0.5, endTime: 0.5 },
+    ],
+    { stringsPreset: 'violin_4' },
+  );
+  assert.equal(doubleStopSeq.mappedNotes[0].stringId, 'D');
+  assert.equal(doubleStopSeq.mappedNotes[0].primaryLane, 6);
+  assert.equal(doubleStopSeq.mappedNotes[1].stringId, 'A');
+  assert.equal(doubleStopSeq.mappedNotes[1].primaryLane, 2);
 });
 
 test('Saxophone transposition keeps concert targetMidi for mic while mapping written fingerings', () => {

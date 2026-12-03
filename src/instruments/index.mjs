@@ -16,7 +16,7 @@ export function getInstrumentModule(id) {
 
 export function mapTrackNotesToHighway(instrumentId, shiftedNotes, options = {}) {
   const mod = getInstrumentModule(instrumentId);
-  if (instrumentId === 'concertina' && typeof mod.mapSequenceToHighway === 'function') {
+  if ((instrumentId === 'concertina' || instrumentId === 'strings') && typeof mod.mapSequenceToHighway === 'function') {
     return mod.mapSequenceToHighway(shiftedNotes, options);
   }
 
