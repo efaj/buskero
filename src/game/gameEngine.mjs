@@ -44,12 +44,17 @@ export class GameEngine {
     this.qualifiesForHighScore = true;
     this.justFinished = false;
     this.reedOffsetsCents = null;
+    this.stringOffsetsCents = null;
   }
 
   setCalibrationProfile(profile) {
     this.reedOffsetsCents =
       profile?.reedOffsetsCents && typeof profile.reedOffsetsCents === 'object'
         ? { ...profile.reedOffsetsCents }
+        : null;
+    this.stringOffsetsCents =
+      profile?.stringOffsetsCents && typeof profile.stringOffsetsCents === 'object'
+        ? { ...profile.stringOffsetsCents }
         : null;
   }
 
@@ -566,6 +571,40 @@ export class GameEngine {
         }
       }
     }
+  }
+
+  getActivePolyphonicTargets() {
+    if (!this.isPlaying || this.isFinished || this.instrumentId === 'piano') {
+      return null;
+    }
+
+    let activeNotes = [];
+    if (this.mode === 'wait') {
+      const indices = this.waitTargetIndices.length > 0 ? this.waitTargetIndices : this._findNextPendingGroup();
+      if (indices.length === 0) return null;
+      const firstNote = this.notes[indices[0]];
+      if (!firstNote || (this.waitTargetIndices.length === 0 && firstNote.startTime - this.songTime > 0.2)) {
+        return null;
+      }
+      activeNotes = indices.map((idx) => this.notes[idx]).filter(Boolean);
+    } else {
+      const judgedTime = this.songTime - this.latencyOffsetMs / 1000;
+      const windowSec = this.timing.goodWindowSec + 0.06;
+      for (let i = 0; i < this.notes.length; i += 1) {
+        const note = this.notes[i];
+        if (note.unscored || note.status !== 'pending') continue;
+        const delta = judgedTime - note.startTime;
+        if (delta < -windowSec) break;
+        if (Math.abs(delta) <= windowSec) {
+          activeNotes.push(note);
+        }
+      }
+    }
+
+    if (activeNotes.length === 0) return null;
+    const midis = Array.from(new Set(activeNotes.map((n) => n.targetMidi))).toSorted((a, b) => a - b);
+    const direction = activeNotes.find((n) => n.direction)?.direction ?? null;
+    return { midis, direction };
   }
 
   getSnapshot() {
