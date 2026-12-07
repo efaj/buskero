@@ -320,3 +320,134 @@ test('createHighwayCastController supports W3C PresentationRequest and Fullscree
 
   await controller.dispose();
 });
+
+test('Cast controller + receiver preserve Condensed Dual-Manual Piano metadata and activeMidiByHand', async () => {
+  const FakeChannel = makeFakeChannelPairClass();
+  const windowMock = {
+    location: { href: 'http://127.0.0.1:3000/' },
+    open: () => ({ closed: false, close() {} }),
+  };
+  const docMock = {
+    ...makeEventTarget(),
+    body: { dataset: {} },
+    visibilityState: 'visible',
+    fullscreenElement: null,
+  };
+  const controller = createHighwayCastController({
+    BroadcastChannelRef: FakeChannel,
+    PresentationRequestRef: null,
+    navigatorRef: {},
+    documentRef: docMock,
+    windowRef: windowMock,
+  });
+
+  let latestFrame = null;
+  const viewSwitcher = {
+    activeMode: '2d',
+    switchMode(mode) {
+      this.activeMode = mode;
+      return mode;
+    },
+    activeRenderer: {
+      setLookaheadSec() {},
+      render(frameState) {
+        latestFrame = frameState;
+      },
+    },
+  };
+  const receiver = createHighwayCastReceiver({
+    viewSwitcher,
+    BroadcastChannelRef: FakeChannel,
+    hudEls: {
+      title: { textContent: '' },
+      score: { textContent: '' },
+      combo: { textContent: '' },
+      accuracy: { textContent: '' },
+      banner: { hidden: false },
+    },
+  });
+
+  const notes = [
+    {
+      targetMidi: 24,
+      startTime: 0.5,
+      endTime: 1.0,
+      duration: 0.5,
+      noteName: 'C1',
+      status: 'pending',
+      waitProgress: 0,
+      manualHand: 'lh',
+      manualRowIndex: 0,
+      shape: 'diamond',
+      badgeText: 'L·C1',
+      octaveFoldOffset: 12,
+      subLaneSlot: 'lh_half',
+    },
+    {
+      targetMidi: 60,
+      startTime: 0.5,
+      endTime: 1.0,
+      duration: 0.5,
+      noteName: 'C4',
+      status: 'pending',
+      waitProgress: 0,
+      manualHand: 'rh',
+      manualRowIndex: 1,
+      shape: 'circle',
+      badgeText: 'R·C4',
+      octaveFoldOffset: 0,
+      subLaneSlot: 'rh_half',
+    },
+  ];
+  controller.publishChart({
+    title: 'Dual Manual Etude',
+    bpm: 100,
+    lookaheadSec: 2.5,
+    viewMode: '3d',
+    config: {
+      id: 'piano',
+      layoutMode: 'condensed',
+      highwayOctaves: 3,
+      lhMinKey: 36,
+      lhMaxKey: 72,
+      rhMinKey: 60,
+      rhMaxKey: 96,
+      lanes: [],
+    },
+    notes,
+  });
+
+  await controller.openReceiverWindow();
+  await receiver.connect();
+  controller.publishFrame({
+    force: true,
+    now: 2000,
+    songTime: 0.4,
+    tempoScale: 1,
+    viewMode: '3d',
+    lookaheadSec: 2.5,
+    activeMidiKeys: new Set([36, 60]),
+    activeMidiByHand: { lh: new Set([36]), rh: new Set([60]) },
+    gameSnapshot: { isPlaying: true, isWaiting: false, tempoScale: 1, score: 0, combo: 0, accuracy: 100 },
+    notes,
+  });
+
+  receiver.stepFrame(0);
+  assert.ok(latestFrame);
+  assert.equal(latestFrame.config.layoutMode, 'condensed');
+  assert.equal(latestFrame.notes[0].manualHand, 'lh');
+  assert.equal(latestFrame.notes[0].manualRowIndex, 0);
+  assert.equal(latestFrame.notes[0].shape, 'diamond');
+  assert.equal(latestFrame.notes[0].badgeText, 'L·C1');
+  assert.equal(latestFrame.notes[0].octaveFoldOffset, 12);
+  assert.equal(latestFrame.notes[0].subLaneSlot, 'lh_half');
+  assert.equal(latestFrame.notes[1].manualHand, 'rh');
+  assert.equal(latestFrame.notes[1].manualRowIndex, 1);
+  assert.equal(latestFrame.notes[1].subLaneSlot, 'rh_half');
+  assert.deepEqual([...latestFrame.activeMidiByHand.lh], [36]);
+  assert.deepEqual([...latestFrame.activeMidiByHand.rh], [60]);
+
+  await controller.stopCast();
+  receiver.dispose();
+  await controller.dispose();
+});

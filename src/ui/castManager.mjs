@@ -68,6 +68,16 @@ function serializeChartNote(note, idx) {
     activeRowIndices: Array.isArray(note.activeRowIndices) ? [...note.activeRowIndices] : null,
     finger: note.finger ?? null,
     hand: note.hand ?? null,
+    handRole: note.handRole ?? null,
+    manualHand: note.manualHand ?? null,
+    manualRowIndex: note.manualRowIndex ?? null,
+    foldedMidi: note.foldedMidi ?? null,
+    octaveFoldOffset: note.octaveFoldOffset ?? 0,
+    subLaneSlot: note.subLaneSlot ?? 'full',
+    shape: note.shape ?? null,
+    badgeText: note.badgeText ?? null,
+    secondaryBadge: note.secondaryBadge ?? null,
+    waitPrompt: note.waitPrompt ?? null,
     direction: note.direction ?? null,
     color: note.color ?? null,
     unscored: Boolean(note.unscored),
@@ -535,6 +545,7 @@ export function createHighwayCastController({
     viewMode = '2d',
     lookaheadSec = 2.5,
     activeMidiKeys = null,
+    activeMidiByHand = null,
     detectedPitch = null,
     gameSnapshot = null,
     hitEffects = [],
@@ -563,6 +574,12 @@ export function createHighwayCastController({
       viewMode,
       lookaheadSec,
       activeMidiKeys: Array.from(activeMidiKeys ?? []),
+      activeMidiByHand: activeMidiByHand
+        ? {
+            lh: Array.from(activeMidiByHand.lh ?? []),
+            rh: Array.from(activeMidiByHand.rh ?? []),
+          }
+        : null,
       detectedPitch: serializePitchPayload(detectedPitch),
       gameSnapshot: serializeSnapshotPayload(gameSnapshot),
       hitEffects: Array.isArray(hitEffects) ? hitEffects.map((e) => ({ ...e })) : [],
@@ -617,6 +634,7 @@ export function createHighwayCastReceiver({
   let activeViewMode = viewSwitcher?.activeMode ?? '2d';
   let lookaheadSec = 2.5;
   let activeMidiKeys = new Set();
+  let activeMidiByHand = { lh: new Set(), rh: new Set() };
   let detectedPitch = null;
   let gameSnapshot = {
     isPlaying: false,
@@ -696,6 +714,10 @@ export function createHighwayCastReceiver({
     }
 
     activeMidiKeys = new Set(Array.isArray(msg.activeMidiKeys) ? msg.activeMidiKeys : []);
+    activeMidiByHand = {
+      lh: new Set(Array.isArray(msg.activeMidiByHand?.lh) ? msg.activeMidiByHand.lh : []),
+      rh: new Set(Array.isArray(msg.activeMidiByHand?.rh) ? msg.activeMidiByHand.rh : []),
+    };
     detectedPitch = msg.detectedPitch ?? null;
     hitEffects = Array.isArray(msg.hitEffects) ? msg.hitEffects : [];
 
@@ -754,6 +776,7 @@ export function createHighwayCastReceiver({
         songTime: displaySongTime,
         bpm: chart.bpm,
         activeMidiKeys,
+        activeMidiByHand,
         detectedPitch,
         gameSnapshot,
         hitEffects,
