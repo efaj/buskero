@@ -1,3 +1,4 @@
+import { isAuxiliaryMidiPort } from '../audio/midiInput.mjs';
 import { sanitizeCalibrationProfile } from '../audio/pitchCalibration.mjs';
 
 export const PREFS_STORAGE_KEY = 'buskero:prefs:v1';
@@ -11,6 +12,10 @@ const VALID_SAX_TRANSPOSITIONS = new Set(['alto_eb', 'tenor_bb', 'soprano_bb', '
 const VALID_CONCERTINA_PRESETS = new Set(['30_cg_wheatstone', '30_cg_jeffries', '30_gd_wheatstone', '20_cg']);
 const VALID_CONCERTINA_SOLVER_MODES = new Set(['beginner', 'trad_flow']);
 const VALID_CONCERTINA_POLYPHONY_MODES = new Set(['monophonic', 'accompaniment_guides', 'polyphonic_experimental']);
+const VALID_PIANO_LAYOUT_MODES = new Set(['condensed', 'classic', 'classic_88']);
+const VALID_PIANO_LH_OCTAVES = new Set(['auto', '1', '2', '3', '4']);
+const VALID_PIANO_RH_OCTAVES = new Set(['auto', '3', '4', '5', '6']);
+const VALID_MIDI_HAND_ROLES = new Set(['auto', 'lh', 'rh', 'ignore']);
 const RESERVED_FOLDER_NAMES = new Set(['built-in songs', 'built-in', 'uploaded songs', 'uploaded']);
 
 function normalizeInstrumentId(raw) {
@@ -66,6 +71,14 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   concertinaSolverMode: 'beginner',
   concertinaPolyphonyMode: 'monophonic',
   polyphonicPresetConstraints: true,
+  pianoLayoutMode: 'condensed',
+  pianoHighwayOctaves: 3,
+  pianoLhOctave: '2',
+  pianoRhOctave: '4',
+  pianoSplitMidi: 60,
+  pianoOctaveFlexible: false,
+  pianoSynthMonitor: false,
+  midiDeviceConfigs: {},
   backingVolumePct: 70,
   leadVolumePct: 60,
   leadGuideUserOverride: false,
@@ -126,6 +139,25 @@ function sanitizeCastAppId(raw) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   return /^[A-Za-z0-9_-]{4,16}$/.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeMidiDeviceConfigs(rawMap) {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const clean = {};
+  let count = 0;
+  for (const [deviceKey, cfg] of Object.entries(rawMap)) {
+    if (count >= 16) break;
+    const key = String(deviceKey || '')
+      .trim()
+      .slice(0, 120);
+    if (!key || !cfg || typeof cfg !== 'object') continue;
+    const octaveShift = Math.round(clampNumber(cfg.octaveShift, -2, 2, 0));
+    const handRole = VALID_MIDI_HAND_ROLES.has(cfg.handRole) ? cfg.handRole : 'auto';
+    if (octaveShift === 0 && handRole === 'auto' && !isAuxiliaryMidiPort(key)) continue;
+    clean[key] = { octaveShift, handRole };
+    count += 1;
+  }
+  return clean;
 }
 
 function sanitizeCollapsedFolders(raw) {
@@ -236,6 +268,22 @@ export function sanitizePreferences(raw = {}) {
       : DEFAULT_PREFERENCES.concertinaPolyphonyMode,
     polyphonicPresetConstraints:
       src.polyphonicPresetConstraints !== undefined ? Boolean(src.polyphonicPresetConstraints) : true,
+    pianoLayoutMode: VALID_PIANO_LAYOUT_MODES.has(src.pianoLayoutMode)
+      ? src.pianoLayoutMode
+      : DEFAULT_PREFERENCES.pianoLayoutMode,
+    pianoHighwayOctaves: Math.round(
+      clampNumber(src.pianoHighwayOctaves, 2, 5, DEFAULT_PREFERENCES.pianoHighwayOctaves),
+    ),
+    pianoLhOctave: VALID_PIANO_LH_OCTAVES.has(String(src.pianoLhOctave ?? ''))
+      ? String(src.pianoLhOctave)
+      : DEFAULT_PREFERENCES.pianoLhOctave,
+    pianoRhOctave: VALID_PIANO_RH_OCTAVES.has(String(src.pianoRhOctave ?? ''))
+      ? String(src.pianoRhOctave)
+      : DEFAULT_PREFERENCES.pianoRhOctave,
+    pianoSplitMidi: Math.round(clampNumber(src.pianoSplitMidi, 36, 84, DEFAULT_PREFERENCES.pianoSplitMidi)),
+    pianoOctaveFlexible: Boolean(src.pianoOctaveFlexible),
+    pianoSynthMonitor: Boolean(src.pianoSynthMonitor),
+    midiDeviceConfigs: sanitizeMidiDeviceConfigs(src.midiDeviceConfigs),
     backingVolumePct: Math.round(clampNumber(src.backingVolumePct, 0, 100, DEFAULT_PREFERENCES.backingVolumePct)),
     leadVolumePct: Math.round(clampNumber(src.leadVolumePct, 0, 100, DEFAULT_PREFERENCES.leadVolumePct)),
     leadGuideUserOverride: Boolean(src.leadGuideUserOverride),

@@ -269,6 +269,17 @@ test('localStore isolates micSettings per instrument and migrates legacy flat ca
     concertinaPolyphonyMode: 'polyphonic_experimental',
     stringsPolyphonyEnabled: true,
     polyphonicPresetConstraints: false,
+    pianoLayoutMode: 'classic_88',
+    pianoHighwayOctaves: 2,
+    pianoLhOctave: 'auto',
+    pianoRhOctave: '5',
+    pianoOctaveFlexible: true,
+    pianoSynthMonitor: true,
+    midiDeviceConfigs: {
+      'JUNO-Di': { handRole: 'rh', octaveShift: 1 },
+      'Oxygen Pro 61 MIDI DIN': { handRole: 'auto', octaveShift: 0 },
+      'Neutral Device': { handRole: 'auto', octaveShift: 0 },
+    },
     latencyOffsetMs: 320,
     castReceiverAppId: '  ef1a139f ',
     castDimLocalStage: false,
@@ -276,6 +287,16 @@ test('localStore isolates micSettings per instrument and migrates legacy flat ca
   assert.equal(expPrefs.concertinaPolyphonyMode, 'polyphonic_experimental');
   assert.equal(expPrefs.stringsPolyphonyEnabled, true);
   assert.equal(expPrefs.polyphonicPresetConstraints, false);
+  assert.equal(expPrefs.pianoLayoutMode, 'classic_88');
+  assert.equal(expPrefs.pianoHighwayOctaves, 2);
+  assert.equal(expPrefs.pianoLhOctave, 'auto');
+  assert.equal(expPrefs.pianoRhOctave, '5');
+  assert.equal(expPrefs.pianoOctaveFlexible, true);
+  assert.equal(expPrefs.pianoSynthMonitor, true);
+  assert.deepEqual(expPrefs.midiDeviceConfigs, {
+    'JUNO-Di': { handRole: 'rh', octaveShift: 1 },
+    'Oxygen Pro 61 MIDI DIN': { handRole: 'auto', octaveShift: 0 },
+  });
   assert.equal(expPrefs.latencyOffsetMs, 320);
   assert.equal(expPrefs.castReceiverAppId, 'ef1a139f');
   assert.equal(expPrefs.castDimLocalStage, false);
