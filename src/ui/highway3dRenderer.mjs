@@ -1,3 +1,4 @@
+import { resolveCondensedPianoKeyStates } from '../instruments/piano.mjs';
 import { midiToSaxNoteName } from '../instruments/saxophone.mjs';
 import {
   BaseHighwayRenderer,
@@ -6,6 +7,7 @@ import {
   drawConcertinaHeaderHud,
   drawHeaderBar,
   drawIntonationGauge,
+  drawPianoManualHeaderHud,
   drawShapeSymbol,
   getStagePalette,
   roundRectPath,
@@ -517,7 +519,7 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     return this._emitExtrudedPrismToBatch(this.batch, u0, u1, zNear, zFar, hBottom, hTop, rgb, alpha, layout, bgRgb);
   }
 
-  render({ config, notes, songTime, bpm, activeMidiKeys, detectedPitch, gameSnapshot, hitEffects }) {
+  render({ config, notes, songTime, bpm, activeMidiKeys, activeMidiByHand, detectedPitch, gameSnapshot, hitEffects }) {
     if (!this.glCanvas || !this.hudCanvas || !this.hudCtx) return;
     const { width, height, dpr } = this._syncCanvases();
     const isDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true;
@@ -527,20 +529,26 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     const stringCount = config.legend?.length ?? 4;
     const isStrings = config.id === 'strings';
     const isConcertina = config.id === 'concertina';
+    const isCondensedPiano = config.id === 'piano' && config.layoutMode === 'condensed';
     const rowCount = config.rowCount ?? config.rows?.length ?? 3;
-    const headerH = isStrings || isConcertina ? 56 : 54;
+    const headerH = isStrings || isConcertina || isCondensedPiano ? 56 : 54;
     const footerH = config.id === 'piano' ? 124 : config.id === 'saxophone' ? 116 : isConcertina ? 52 : 40;
     const layout = createDeckLayout({ width, height, headerH, footerH, fovDepth: 2.15 });
     const rackMetrics = isStrings
       ? computeStringsRackMetrics(layout, stringCount)
       : isConcertina
         ? computeConcertinaRackMetrics(layout, rowCount)
-        : null;
+        : isCondensedPiano
+          ? computePianoManualRackMetrics(layout)
+          : null;
     const laneSpans = computeNormalizedLaneSpans(config);
     this.lastLayout = layout;
     this.lastLaneSpans = laneSpans;
 
     const liveMidiSet = new Set(activeMidiKeys ?? []);
+    const condensedKeyStates = isCondensedPiano
+      ? resolveCondensedPianoKeyStates(config, liveMidiSet, activeMidiByHand)
+      : null;
     const detectedMidiSet = new Set();
     if (detectedPitch && detectedPitch.confidence >= 0.6) {
       liveMidiSet.add(detectedPitch.nearestMidi);
@@ -556,7 +564,19 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     const activeLaneColors = new Map();
     const activeStringIds = new Set();
     const highlightedConcertinaRows = new Map();
-    if (config.id === 'piano') {
+    const highlightedManualRows = new Map();
+    if (isCondensedPiano) {
+      for (const s of laneSpans) {
+        const st = condensedKeyStates?.get(s.index);
+        if (st?.lh || st?.rh) {
+          activeLaneSet.add(s.index);
+          const laneHex = st.lh && !st.rh ? '#34d399' : '#38bdf8';
+          activeLaneColors.set(s.index, hexToRgb(laneHex));
+          if (st.lh) highlightedManualRows.set(0, hexToRgb('#34d399'));
+          if (st.rh) highlightedManualRows.set(1, hexToRgb('#38bdf8'));
+        }
+      }
+    } else if (config.id === 'piano') {
       for (const s of laneSpans) {
         if (liveMidiSet.has(s.midi)) activeLaneSet.add(s.index);
       }
@@ -588,6 +608,9 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       const wnRgb = hexToRgb(wn.color);
       if (!waitPrimaryColor) waitPrimaryColor = wnRgb;
       if (wn.stringId) targetStringIds.add(wn.stringId);
+      if (isCondensedPiano && Number.isInteger(wn.manualRowIndex)) {
+        highlightedManualRows.set(wn.manualRowIndex, wnRgb);
+      }
       if (isConcertina && laneSpans[wn.primaryLane]) {
         const hand = laneSpans[wn.primaryLane].hand;
         for (const rIdx of wn.activeRowIndices ?? [wn.rowIndex]) {
@@ -800,9 +823,9 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       this._emitDeckQuad(0, 1, z, z + (isMeasure ? 0.011 : 0.005), 1, fretRgb, isMeasure ? 0.55 : 0.24, layout, bgRgb);
     }
 
-    // 4. Strike line bar at z = 0 (Sax/Piano; Strings & Concertina render upright bottom gates below)
+    // 4. Strike line bar at z = 0 (Sax/Classic Piano; Strings, Concertina & Condensed Piano render upright racks below)
     const strikeRgb = gameSnapshot?.isWaiting && waitPrimaryColor ? waitPrimaryColor : railRgb;
-    if (!isStrings && !isConcertina) {
+    if (!isStrings && !isConcertina && !isCondensedPiano) {
       this._emitExtrudedPrism(0, 1, -0.014, 0.014, 0, 4.5, strikeRgb, 0.95, layout, bgRgb);
     }
 
@@ -935,6 +958,45 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       for (const note of visibleNotes) {
         const zNear = (note.startTime - songTime) / this.lookaheadSec;
         if (zNear <= 0.012) renderConcertinaNote(note);
+      }
+    } else if (isCondensedPiano) {
+      const renderManualBlock = (note) => {
+        const zNear = (note.startTime - songTime) / this.lookaheadSec;
+        if (zNear < -0.05 || zNear > 1.06) return;
+        const zEnd = Math.min(1.06, Math.max(zNear + 0.045, (note.endTime - songTime) / this.lookaheadSec));
+        const isWaitingTarget = waitSet.has(note.id);
+        const alpha = note.status === 'miss' ? 0.32 : note.status === 'perfect' || note.status === 'good' ? 0.52 : 1;
+        this._emitPianoManualNoteBlock(note, {
+          zNear,
+          zEnd,
+          alpha,
+          isWaitingTarget,
+          laneSpans,
+          rackMetrics,
+          layout,
+          bgRgb,
+          isDark,
+          hudLabels,
+        });
+      };
+
+      for (const note of visibleNotes) {
+        const zNear = (note.startTime - songTime) / this.lookaheadSec;
+        if (zNear > 0.012) renderManualBlock(note);
+      }
+
+      this._emitPianoManualBottomGate({
+        config,
+        rackMetrics,
+        highlightedManualRows,
+        layout,
+        bgRgb,
+        isDark,
+      });
+
+      for (const note of visibleNotes) {
+        const zNear = (note.startTime - songTime) / this.lookaheadSec;
+        if (zNear <= 0.012) renderManualBlock(note);
       }
     } else {
       for (const note of visibleNotes) {
@@ -1124,6 +1186,28 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         }
         continue;
       }
+      if (isCondensedPiano) {
+        const span = laneSpans[eff.laneIndices?.[0] ?? 0];
+        if (span) {
+          const effRow = eff.manualRowIndex ?? 1;
+          const hCenter = rackMetrics.hForRowIndex(effRow);
+          const halfPulse = 4 + (1 - eff.life) * 4;
+          const expand = (1 - eff.life) * 0.02;
+          this._emitExtrudedPrism(
+            span.u0 - expand,
+            span.u1 + expand,
+            -0.005,
+            0.006,
+            Math.max(1, hCenter - halfPulse),
+            hCenter + halfPulse,
+            effRgb,
+            Math.max(0, eff.life * 0.85),
+            layout,
+            bgRgb,
+          );
+        }
+        continue;
+      }
       const targets = eff.openNote ? [5] : (eff.laneIndices ?? []);
       for (const laneIdx of targets) {
         const span = laneSpans[laneIdx];
@@ -1150,25 +1234,50 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       // White keys first
       for (const s of laneSpans) {
         if (s.isAccidental) continue;
-        const pressed = liveMidiSet.has(s.midi);
-        const keyRgb = pressed ? [0.22, 0.74, 0.97] : [0.95, 0.97, 0.99];
+        const st = isCondensedPiano ? condensedKeyStates?.get(s.index) : null;
+        const pressed = isCondensedPiano ? Boolean(st?.lh || st?.rh) : liveMidiSet.has(s.midi);
         const keyH = pressed ? 3 : 7;
-        const prism = this._emitExtrudedPrism(
-          s.u0 + 0.001,
-          s.u1 - 0.001,
-          -0.18,
-          -0.012,
-          0,
-          keyH,
-          keyRgb,
-          1,
-          layout,
-          bgRgb,
-        );
+        let prism;
+        if (isCondensedPiano && st?.lh && st?.rh) {
+          const uMid = (s.u0 + s.u1) * 0.5;
+          const pLeft = this._emitExtrudedPrism(
+            s.u0 + 0.001,
+            uMid,
+            -0.18,
+            -0.012,
+            0,
+            keyH,
+            [0.2, 0.83, 0.6],
+            1,
+            layout,
+            bgRgb,
+          );
+          const pRight = this._emitExtrudedPrism(
+            uMid,
+            s.u1 - 0.001,
+            -0.18,
+            -0.012,
+            0,
+            keyH,
+            [0.22, 0.74, 0.97],
+            1,
+            layout,
+            bgRgb,
+          );
+          prism = {
+            topQuad: pLeft.topQuad,
+            frontQuad: pLeft.frontQuad,
+            secondQuads: [pRight.topQuad, pRight.frontQuad],
+            center: { x: (pLeft.center.x + pRight.center.x) * 0.5, y: pLeft.center.y, scale: pLeft.center.scale },
+          };
+        } else {
+          const keyRgb = pressed ? (st?.lh && !st?.rh ? [0.2, 0.83, 0.6] : [0.22, 0.74, 0.97]) : [0.95, 0.97, 0.99];
+          prism = this._emitExtrudedPrism(s.u0 + 0.001, s.u1 - 0.001, -0.18, -0.012, 0, keyH, keyRgb, 1, layout, bgRgb);
+        }
         this.pianoHitQuads.push({
           midi: s.midi,
           isBlack: false,
-          quads: [prism.topQuad, prism.frontQuad],
+          quads: [prism.topQuad, prism.frontQuad, ...(prism.secondQuads ?? [])],
           center: prism.center,
           span: s,
           pressed,
@@ -1177,14 +1286,50 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       // Black keys on top
       for (const s of laneSpans) {
         if (!s.isAccidental) continue;
-        const pressed = liveMidiSet.has(s.midi);
-        const keyRgb = pressed ? [0.75, 0.52, 0.99] : [0.09, 0.13, 0.22];
+        const st = isCondensedPiano ? condensedKeyStates?.get(s.index) : null;
+        const pressed = isCondensedPiano ? Boolean(st?.lh || st?.rh) : liveMidiSet.has(s.midi);
         const keyH = pressed ? 10 : 15;
-        const prism = this._emitExtrudedPrism(s.u0, s.u1, -0.12, -0.012, 6, keyH, keyRgb, 1, layout, bgRgb);
+        let prism;
+        if (isCondensedPiano && st?.lh && st?.rh) {
+          const uMid = (s.u0 + s.u1) * 0.5;
+          const pLeft = this._emitExtrudedPrism(
+            s.u0,
+            uMid,
+            -0.12,
+            -0.012,
+            6,
+            keyH,
+            [0.06, 0.72, 0.51],
+            1,
+            layout,
+            bgRgb,
+          );
+          const pRight = this._emitExtrudedPrism(
+            uMid,
+            s.u1,
+            -0.12,
+            -0.012,
+            6,
+            keyH,
+            [0.75, 0.52, 0.99],
+            1,
+            layout,
+            bgRgb,
+          );
+          prism = {
+            topQuad: pLeft.topQuad,
+            frontQuad: pLeft.frontQuad,
+            secondQuads: [pRight.topQuad, pRight.frontQuad],
+            center: { x: (pLeft.center.x + pRight.center.x) * 0.5, y: pLeft.center.y, scale: pLeft.center.scale },
+          };
+        } else {
+          const keyRgb = pressed ? (st?.lh && !st?.rh ? [0.06, 0.72, 0.51] : [0.75, 0.52, 0.99]) : [0.09, 0.13, 0.22];
+          prism = this._emitExtrudedPrism(s.u0, s.u1, -0.12, -0.012, 6, keyH, keyRgb, 1, layout, bgRgb);
+        }
         this.pianoHitQuads.push({
           midi: s.midi,
           isBlack: true,
-          quads: [prism.topQuad, prism.frontQuad],
+          quads: [prism.topQuad, prism.frontQuad, ...(prism.secondQuads ?? [])],
           center: prism.center,
           span: s,
           pressed,
@@ -1290,6 +1435,8 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       rackMetrics,
       highlightedStringIds,
       highlightedConcertinaRows,
+      highlightedManualRows,
+      activeMidiKeys: liveMidiSet,
       activeDirection,
       upcomingAirCue,
       laneSpans,
@@ -1953,6 +2100,8 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       rackMetrics,
       highlightedStringIds,
       highlightedConcertinaRows,
+      highlightedManualRows,
+      activeMidiKeys,
       activeDirection,
       upcomingAirCue,
       laneSpans,
@@ -1963,6 +2112,7 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
       palette,
       isDark,
     } = state;
+    const isCondensedPiano = config.id === 'piano' && config.layoutMode === 'condensed';
 
     ctx.clearRect(0, 0, width, height);
 
@@ -2093,7 +2243,37 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     }
 
     // Receptor / Piano keybed / Bottom Strings labels
-    if (config.id === 'piano') {
+    if (isCondensedPiano) {
+      for (const q of this.pianoHitQuads) {
+        if (q.isBlack) continue;
+        if (q.span.isC || q.pressed) {
+          ctx.fillStyle = q.pressed ? '#090d16' : '#334155';
+          ctx.font = '700 9px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(q.span.label || q.span.sublabel, q.center.x, q.center.y + 8);
+        }
+      }
+      const badgeBg = isDark ? 'rgba(9, 13, 22, 0.94)' : 'rgba(255, 255, 255, 0.94)';
+      for (let rowIdx = 0; rowIdx < 2; rowIdx += 1) {
+        const man = config.manuals?.[rowIdx];
+        const hMan = rackMetrics.hForRowIndex(rowIdx);
+        const leftPt = projectDeckPoint(0, 0, hMan, layout);
+        const isLit = highlightedManualRows?.has(rowIdx);
+        const leftBoxX = Math.max(4, leftPt.x - 10);
+        roundRectPath(ctx, leftBoxX, leftPt.y - 8, 42, 16, 8);
+        ctx.fillStyle = badgeBg;
+        ctx.fill();
+        ctx.strokeStyle = man?.color ?? (rowIdx === 0 ? '#34d399' : '#38bdf8');
+        ctx.lineWidth = isLit ? 2 : 1.4;
+        ctx.stroke();
+        ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+        ctx.font = '800 9.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${man?.symbol ?? ''} ${man?.shortLabel ?? ''}`.trim(), leftBoxX + 21, leftPt.y + 0.5);
+      }
+    } else if (config.id === 'piano') {
       for (const q of this.pianoHitQuads) {
         if (q.isBlack) continue;
         if (q.span.isC || q.pressed) {
@@ -2267,6 +2447,17 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
         direction: activeDirection,
         upcomingAirCue,
         detectedPitch,
+        palette,
+        isDark,
+      });
+    } else if (isCondensedPiano) {
+      const headerGeoms = computeLaneGeometries(config, plotX, plotW);
+      drawPianoManualHeaderHud(ctx, {
+        width,
+        headerH,
+        config,
+        laneGeoms: headerGeoms,
+        activeMidiKeys,
         palette,
         isDark,
       });

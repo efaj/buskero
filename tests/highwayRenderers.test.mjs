@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mapSequenceToHighway as mapConcertinaSequence } from '../src/instruments/concertina.mjs';
-import { getHighwayConfig as getPianoConfig } from '../src/instruments/piano.mjs';
+import {
+  getHighwayConfig as getPianoConfig,
+  mapSequenceToHighway as mapPianoSequence,
+} from '../src/instruments/piano.mjs';
 import { getHighwayConfig as getSaxConfig } from '../src/instruments/saxophone.mjs';
 import {
   getHighwayConfig as getStringsConfig,
@@ -10,6 +13,7 @@ import {
 import { BaseHighwayRenderer, createHighwayViewSwitcher } from '../src/ui/baseHighwayRenderer.mjs';
 import {
   computeConcertinaRackMetrics,
+  computePianoManualRackMetrics,
   computeStringsRackMetrics,
   desaturateRgb,
   Highway3DRenderer,
@@ -471,6 +475,72 @@ test('Strings 2D and 3D renderers support violin_4, violin_5, viola_4, full-widt
         );
       }
     }
+
+    r3d.dispose();
+    r2d.dispose();
+  } finally {
+    restoreDom();
+  }
+});
+
+test('Condensed Dual-Manual Piano 2D & 3D renderers support shared LH/RH lanes, 2-tier 3D rack, and keybed illumination', () => {
+  const drawCalls = { fillRect: [], fillText: [], arc: [] };
+  const restoreDom = installDomShim(drawCalls);
+  try {
+    const container = globalThis.document.createElement('div');
+    const sharedCanvas = globalThis.document.createElement('canvas');
+    sharedCanvas.id = 'highway-canvas';
+    container.appendChild(sharedCanvas);
+
+    const r2d = new Highway2DRenderer({ canvas: sharedCanvas }).mount(container);
+    const r3d = new Highway3DRenderer().mount(container);
+    const layout = createDeckLayout({ width: 900, height: 580, headerH: 56, footerH: 124, fovDepth: 2.15 });
+    const manualRack = computePianoManualRackMetrics(layout);
+    assert.equal(manualRack.rowCount, 2);
+    assert.ok(manualRack.hForRowIndex(1) > manualRack.hForRowIndex(0));
+
+    const { mappedNotes, config } = mapPianoSequence(
+      [
+        { midi: 36, startTime: 0.4, endTime: 0.9, duration: 0.5, handRole: 'lower' },
+        { midi: 60, startTime: 0.4, endTime: 0.9, duration: 0.5, handRole: 'upper' },
+      ],
+      {
+        pianoLayoutMode: 'condensed',
+        pianoHighwayOctaves: 3,
+        pianoLhOctave: '2',
+        pianoRhOctave: '4',
+      },
+    );
+    const notes = mappedNotes.map((n, id) => ({ ...n, id, status: 'pending' }));
+    const frame = {
+      config,
+      notes,
+      songTime: 0.35,
+      bpm: 120,
+      activeMidiKeys: new Set([36, 60]),
+      activeMidiByHand: { lh: new Set([36]), rh: new Set([60]) },
+      detectedPitch: null,
+      gameSnapshot: {
+        isWaiting: true,
+        waitNotes: [notes[0], notes[1]],
+        lastJudgment: null,
+        songTime: 0.35,
+      },
+      hitEffects: [{ laneIndices: [0], manualRowIndex: 0, color: '#34d399', life: 0.7 }],
+    };
+
+    r2d.render(frame);
+    assert.ok(drawCalls.fillText.some(([t]) => String(t).includes('◆ LH: C2–C5')));
+    assert.ok(drawCalls.fillText.some(([t]) => String(t).includes('● RH: C4–C7')));
+    assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'L·C2'));
+    assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'R·C4'));
+
+    drawCalls.fillText.length = 0;
+    r3d.render(frame);
+    assert.ok(r3d.batch.vertexCount > 0);
+    assert.ok(drawCalls.fillText.some(([t]) => String(t) === '◆ LH'));
+    assert.ok(drawCalls.fillText.some(([t]) => String(t) === '● RH'));
+    assert.ok(drawCalls.fillText.some(([t]) => String(t) === 'L·C2'));
 
     r3d.dispose();
     r2d.dispose();
