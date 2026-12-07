@@ -358,3 +358,65 @@ test('GameEngine polyphonic microphone mode grades detectedPitches in Real-Time 
   assert.equal(pullEngine.notes[0].status, 'good');
   assert.equal(pullEngine.notes[1].status, 'pending');
 });
+
+test('Piano GameEngine supports out-of-range 88-key folded match on 61-key bounds and optional Flexible Octave mode', () => {
+  const engine = new GameEngine({ instrumentId: 'piano', mode: 'wait' });
+  engine.setPianoOptions({ octaveFlexible: false, physicalRange: { minKey: 36, maxKey: 96 } });
+  engine.loadChart(
+    [
+      { ...makeChart([[21, 0.5]])[0], foldedMidi: 45, octaveFoldOffset: -2 }, // A0 outside C2..C7
+      { ...makeChart([[60, 1.0]])[0], foldedMidi: 60, octaveFoldOffset: 0 },
+    ],
+    2.0,
+  );
+  engine.songTime = 0.48;
+  engine.isPlaying = true;
+  engine.update(0.05, {});
+  assert.equal(engine.isWaiting, true);
+
+  // Pressing A2 (foldedMidi=45) clears A0 when A0 is outside 61-key physical range
+  engine.update(0.02, { activeMidiKeys: new Set([45]) });
+  assert.equal(engine.notes[0].status, 'perfect');
+
+  // In-range C4 (60) requires exact C4 while octaveFlexible=false
+  engine.songTime = 0.98;
+  engine.update(0.05, {});
+  engine.update(0.02, { activeMidiKeys: new Set([72]) });
+  assert.equal(engine.notes[1].status, 'pending');
+
+  // Enabling octaveFlexible accepts C5 (72) for C4 (60)
+  engine.setPianoOptions({ octaveFlexible: true, physicalRange: { minKey: 36, maxKey: 96 } });
+  engine.update(0.02, { activeMidiKeys: new Set([72]) });
+  assert.equal(engine.notes[1].status, 'perfect');
+
+  // Hand-aware flexible octave Wait chord: LH C3 satisfies only LH C3 until RH plays a C
+  const chordEngine = new GameEngine({ instrumentId: 'piano', mode: 'wait' });
+  chordEngine.setPianoOptions({ octaveFlexible: true, physicalRange: { minKey: 36, maxKey: 96 } });
+  chordEngine.loadChart(
+    [
+      { ...makeChart([[48, 0.5]])[0], manualHand: 'lh' },
+      { ...makeChart([[72, 0.5]])[0], manualHand: 'rh' },
+    ],
+    1.5,
+  );
+  chordEngine.songTime = 0.48;
+  chordEngine.isPlaying = true;
+  chordEngine.update(0.05, {});
+  assert.equal(chordEngine.isWaiting, true);
+
+  chordEngine.update(0.02, {
+    activeMidiKeys: new Set([48]),
+    activeMidiByHand: { lh: new Set([48]), rh: new Set(), auto: new Set() },
+  });
+  assert.equal(chordEngine.isWaiting, true);
+  assert.equal(chordEngine.waitSatisfiedIndices.has(0), true);
+  assert.equal(chordEngine.waitSatisfiedIndices.has(1), false);
+
+  chordEngine.update(0.02, {
+    activeMidiKeys: new Set([48, 60]),
+    activeMidiByHand: { lh: new Set([48]), rh: new Set([60]), auto: new Set() },
+  });
+  assert.equal(chordEngine.isWaiting, false);
+  assert.equal(chordEngine.notes[0].status, 'perfect');
+  assert.equal(chordEngine.notes[1].status, 'perfect');
+});

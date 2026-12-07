@@ -38,6 +38,7 @@ export class GameEngine {
     this.lastJudgment = null; // { type: 'perfect'|'good'|'miss'|'wait', label, time }
     this.hitEffects = []; // { laneIndices, color, createdAt, text }
     this.midiFreshPresses = new Set(); // newly triggered MIDI notes in current frame
+    this.midiFreshPressesByHand = { lh: new Set(), rh: new Set(), auto: new Set() };
     this.loopStartSec = null;
     this.loopEndSec = null;
     this.loopCount = 0;
@@ -46,6 +47,16 @@ export class GameEngine {
     this.justFinished = false;
     this.reedOffsetsCents = null;
     this.stringOffsetsCents = null;
+    this.pianoOctaveFlexible = Boolean(options.pianoOctaveFlexible);
+    this.pianoPhysicalRange = options.pianoPhysicalRange ?? null;
+  }
+
+  setPianoOptions({ octaveFlexible = false, physicalRange = null } = {}) {
+    this.pianoOctaveFlexible = Boolean(octaveFlexible);
+    this.pianoPhysicalRange =
+      physicalRange && Number.isFinite(physicalRange.minKey) && Number.isFinite(physicalRange.maxKey)
+        ? { minKey: Math.round(physicalRange.minKey), maxKey: Math.round(physicalRange.maxKey) }
+        : null;
   }
 
   setCalibrationProfile(profile) {
@@ -90,6 +101,9 @@ export class GameEngine {
     this.lastJudgment = null;
     this.hitEffects = [];
     this.midiFreshPresses.clear();
+    this.midiFreshPressesByHand.lh.clear();
+    this.midiFreshPressesByHand.rh.clear();
+    this.midiFreshPressesByHand.auto.clear();
     this.loopCount = 0;
     this.didLoopWrap = false;
     this.qualifiesForHighScore = this.loopStartSec === null && this.loopEndSec === null;
@@ -190,8 +204,11 @@ export class GameEngine {
     }
   }
 
-  notifyMidiNoteOn(midi) {
-    this.midiFreshPresses.add(Math.round(midi));
+  notifyMidiNoteOn(midi, handRole = 'auto') {
+    const rounded = Math.round(midi);
+    this.midiFreshPresses.add(rounded);
+    const bucket = handRole === 'lh' ? 'lh' : handRole === 'rh' ? 'rh' : 'auto';
+    this.midiFreshPressesByHand[bucket].add(rounded);
   }
 
   skipCurrentWaitNote() {
@@ -247,6 +264,7 @@ export class GameEngine {
       stringId: note.stringId ?? null,
       rowIndex: note.rowIndex ?? null,
       activeRowIndices: note.activeRowIndices ?? null,
+      manualRowIndex: note.manualRowIndex ?? null,
       color: note.color,
       text: type === 'perfect' ? 'PERFECT' : 'GOOD',
       life: 1.0,
@@ -337,6 +355,7 @@ export class GameEngine {
     const dt = Math.max(0, Math.min(0.1, dtSec));
     const pitch = inputState.pitch ?? null;
     const activeMidiKeys = inputState.activeMidiKeys ?? new Set();
+    const activeMidiByHand = inputState.activeMidiByHand ?? null;
     this.justFinished = false;
 
     // Decay visual hit bursts
@@ -349,15 +368,18 @@ export class GameEngine {
 
     if (!this.isPlaying || this.isFinished) {
       this.midiFreshPresses.clear();
+      this.midiFreshPressesByHand.lh.clear();
+      this.midiFreshPressesByHand.rh.clear();
+      this.midiFreshPressesByHand.auto.clear();
       this.didLoopWrap = false;
       return this.getSnapshot();
     }
 
     this.didLoopWrap = false;
     if (this.mode === 'wait') {
-      this._updateWaitMode(dt, pitch, activeMidiKeys);
+      this._updateWaitMode(dt, pitch, activeMidiKeys, activeMidiByHand);
     } else {
-      this._updateRealtimeMode(dt, pitch, activeMidiKeys);
+      this._updateRealtimeMode(dt, pitch, activeMidiKeys, activeMidiByHand);
     }
 
     this._wrapLoopIfNeeded();
@@ -378,10 +400,52 @@ export class GameEngine {
     }
 
     this.midiFreshPresses.clear();
+    this.midiFreshPressesByHand.lh.clear();
+    this.midiFreshPressesByHand.rh.clear();
+    this.midiFreshPressesByHand.auto.clear();
     return this.getSnapshot();
   }
 
-  _updateRealtimeMode(dt, pitch, activeMidiKeys) {
+  _isPianoNoteMatched(note, activeMidiKeys, activeMidiByHand = null) {
+    if (activeMidiKeys.has(note.targetMidi) || this.midiFreshPresses.has(note.targetMidi)) {
+      return true;
+    }
+    const minPhys = this.pianoPhysicalRange?.minKey ?? 36;
+    const maxPhys = this.pianoPhysicalRange?.maxKey ?? 96;
+    const isPhysicallyOutOfRange = note.targetMidi < minPhys || note.targetMidi > maxPhys;
+    if (
+      Number.isFinite(note.foldedMidi) &&
+      note.octaveFoldOffset &&
+      (this.pianoOctaveFlexible || isPhysicallyOutOfRange)
+    ) {
+      if (activeMidiKeys.has(note.foldedMidi) || this.midiFreshPresses.has(note.foldedMidi)) {
+        return true;
+      }
+    }
+    if (this.pianoOctaveFlexible) {
+      const targetPc = ((note.targetMidi % 12) + 12) % 12;
+      const useHandScope = Boolean(activeMidiByHand) && (note.manualHand === 'lh' || note.manualHand === 'rh');
+      const activePools = useHandScope
+        ? [activeMidiByHand[note.manualHand], activeMidiByHand.auto].filter(Boolean)
+        : [activeMidiKeys];
+      const freshPools = useHandScope
+        ? [this.midiFreshPressesByHand[note.manualHand], this.midiFreshPressesByHand.auto]
+        : [this.midiFreshPresses];
+      for (const pool of activePools) {
+        for (const k of pool) {
+          if (((k % 12) + 12) % 12 === targetPc) return true;
+        }
+      }
+      for (const pool of freshPools) {
+        for (const k of pool) {
+          if (((k % 12) + 12) % 12 === targetPc) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  _updateRealtimeMode(dt, pitch, activeMidiKeys, activeMidiByHand = null) {
     this.isWaiting = false;
     this.songTime += dt * this.tempoScale;
     const judgedTime = this.songTime - this.latencyOffsetMs / 1000;
@@ -410,8 +474,7 @@ export class GameEngine {
       }
 
       // Within active hit window [-goodWindowSec .. +goodWindowSec]
-      const midiPressed =
-        isPiano && (activeMidiKeys.has(note.targetMidi) || this.midiFreshPresses.has(note.targetMidi));
+      const midiPressed = isPiano && this._isPianoNoteMatched(note, activeMidiKeys, activeMidiByHand);
       const pitchMatch = !isPiano ? this._matchPitchEntry(note, pitch) : { matched: false, centsOff: Infinity };
 
       if (midiPressed) {
@@ -457,7 +520,7 @@ export class GameEngine {
     return group;
   }
 
-  _updateWaitMode(dt, pitch, activeMidiKeys) {
+  _updateWaitMode(dt, pitch, activeMidiKeys, activeMidiByHand = null) {
     const group = this._findNextPendingGroup();
     if (group.length === 0) {
       this.isWaiting = false;
@@ -500,7 +563,7 @@ export class GameEngine {
     if (this.instrumentId === 'piano') {
       for (const idx of group) {
         const note = this.notes[idx];
-        if (activeMidiKeys.has(note.targetMidi) || this.midiFreshPresses.has(note.targetMidi)) {
+        if (this._isPianoNoteMatched(note, activeMidiKeys, activeMidiByHand)) {
           this.waitSatisfiedIndices.add(idx);
           note.waitProgress = 1;
           anyMidiMatch = true;
