@@ -187,3 +187,63 @@ test('Piano frames octave bounds cleanly and computes black/white geometry', () 
   assert.equal(cfg88.maxKey, 108);
   assert.equal(cfg88.lanes.length, 88);
 });
+
+test('Piano Condensed Dual-Manual Shared Highway projects 88-key notes into wide LH/RH lanes without edge mashing', () => {
+  const mapped = mapTrackNotesToHighway(
+    'piano',
+    [
+      { midi: 21, startTime: 0.0, duration: 0.5, endTime: 0.5, handRole: 'lower' }, // A0 -> folds up to A2 in LH C2..C5
+      { midi: 36, startTime: 0.5, duration: 0.5, endTime: 1.0, handRole: 'lower' }, // C2 -> exact lane 0 (◆ LH)
+      { midi: 60, startTime: 0.5, duration: 0.5, endTime: 1.0, handRole: 'upper' }, // C4 -> exact lane 0 (● RH)
+      { midi: 103, startTime: 1.0, duration: 0.5, endTime: 1.5, handRole: 'upper' }, // G7 -> folds down to G6 in RH C4..C7
+    ],
+    {
+      pianoLayoutMode: 'condensed',
+      pianoHighwayOctaves: 3,
+      pianoLhOctave: '2',
+      pianoRhOctave: '4',
+    },
+  );
+
+  assert.equal(mapped.config.layoutMode, 'condensed');
+  assert.equal(mapped.config.lanes.length, 37);
+  assert.equal(mapped.config.lhBaseMidi, 36);
+  assert.equal(mapped.config.rhBaseMidi, 60);
+  assert.equal(mapped.config.manuals.length, 2);
+
+  // A0 folded from C2 window (-2 oct -> +24) onto A2 lane (9) without clamping onto C2
+  assert.equal(mapped.mappedNotes[0].primaryLane, 9);
+  assert.equal(mapped.mappedNotes[0].manualHand, 'lh');
+  assert.equal(mapped.mappedNotes[0].shape, 'diamond');
+  assert.equal(mapped.mappedNotes[0].octaveFoldOffset, -2);
+  assert.equal(mapped.mappedNotes[0].foldedMidi, 45);
+  assert.equal(mapped.mappedNotes[0].badgeText, 'L↓2·A0');
+
+  // Simultaneous LH C2 (lane 0) and RH C4 (lane 0) share lane 0 cleanly with lh_half / rh_half
+  assert.equal(mapped.mappedNotes[1].primaryLane, 0);
+  assert.equal(mapped.mappedNotes[2].primaryLane, 0);
+  assert.equal(mapped.mappedNotes[1].manualRowIndex, 0);
+  assert.equal(mapped.mappedNotes[2].manualRowIndex, 1);
+  assert.equal(mapped.mappedNotes[1].subLaneSlot, 'lh_half');
+  assert.equal(mapped.mappedNotes[2].subLaneSlot, 'rh_half');
+
+  // G7 (103) folds down 1 oct to G6 (lane 31) in RH C4..C7 window
+  assert.equal(mapped.mappedNotes[3].primaryLane, 31);
+  assert.equal(mapped.mappedNotes[3].manualHand, 'rh');
+  assert.equal(mapped.mappedNotes[3].shape, 'circle');
+  assert.equal(mapped.mappedNotes[3].octaveFoldOffset, 1);
+
+  // 2-Octave compact mode works cleanly with explicit key state resolution
+  const cfg2Oct = piano.getHighwayConfig({
+    pianoLayoutMode: 'condensed',
+    pianoHighwayOctaves: 2,
+    pianoLhOctave: '2',
+    pianoRhOctave: '5',
+  });
+  assert.equal(cfg2Oct.lanes.length, 25);
+  const keyStates = piano.resolveCondensedPianoKeyStates(cfg2Oct, new Set([36, 72]), {
+    lh: new Set([36]),
+    rh: new Set([72]),
+  });
+  assert.deepEqual(keyStates.get(0), { lh: true, rh: true });
+});

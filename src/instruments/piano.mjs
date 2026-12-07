@@ -396,7 +396,67 @@ export function estimatePianoFinger(midi, prevMidi = null, handRole = 'any') {
   return 1;
 }
 
+function formatOctaveFoldTag(offsetOct) {
+  if (!offsetOct) return '';
+  const abs = Math.abs(offsetOct);
+  return offsetOct < 0 ? `↓${abs > 1 ? abs : ''}` : `↑${abs > 1 ? abs : ''}`;
+}
+
 export function mapNoteToHighway(midiNote, context = {}) {
+  if (context.layoutMode === 'condensed') {
+    const spanSemitones = context.spanSemitones ?? 36;
+    const lhBaseMidi = context.lhBaseMidi ?? 36;
+    const rhBaseMidi = context.rhBaseMidi ?? 60;
+    const splitMidi = context.splitMidi ?? 60;
+    const rounded = Math.round(midiNote);
+    const manualHand =
+      context.handRole === 'lower' || context.handRole === 'lh'
+        ? 'lh'
+        : context.handRole === 'upper' || context.handRole === 'rh'
+          ? 'rh'
+          : rounded < splitMidi
+            ? 'lh'
+            : 'rh';
+    const baseMidi = manualHand === 'lh' ? lhBaseMidi : rhBaseMidi;
+    const { laneIndex, foldedMidi, octaveFoldOffset } = foldMidiIntoManualWindow(rounded, baseMidi, spanSemitones);
+    const black = isBlackKey(foldedMidi);
+    const noteName = midiToNoteName(rounded);
+    const fingerHint = context.fingerHint ?? estimatePianoFinger(rounded, context.prevMidi, manualHand);
+    const foldTag = formatOctaveFoldTag(octaveFoldOffset);
+
+    const isLh = manualHand === 'lh';
+    const color = isLh ? (black ? '#10b981' : '#34d399') : black ? '#c084fc' : '#38bdf8';
+    const prefix = isLh ? 'L' : 'R';
+    const shape = isLh ? 'diamond' : 'circle';
+    const manualRowIndex = isLh ? 0 : 1;
+    const badgeText = foldTag ? `${prefix}${foldTag}·${noteName}` : `${prefix}·${noteName}`;
+    const secondaryBadge = `${prefix}·F${fingerHint}`;
+    const waitPrompt = `${isLh ? 'LH ◆' : 'RH ●'} ${noteName}${foldTag ? ` (${octaveFoldOffset > 0 ? `+${octaveFoldOffset}` : octaveFoldOffset} oct)` : ''} · F${fingerHint}`;
+
+    return {
+      laneIndices: [laneIndex],
+      primaryLane: laneIndex,
+      color,
+      shape,
+      badgeText,
+      secondaryBadge,
+      waitPrompt,
+      fingerHint,
+      handRole: isLh ? 'lower' : 'upper',
+      manualHand,
+      manualRowIndex,
+      subLaneSlot: 'full',
+      targetMidi: rounded,
+      writtenMidi: rounded,
+      foldedMidi,
+      octaveFoldOffset,
+      noteName,
+      outOfRange: octaveFoldOffset !== 0,
+      openNote: false,
+      laneBadges: { [laneIndex]: String(fingerHint) },
+    };
+  }
+
   const minKey = context.minKey ?? 48;
   const maxKey = context.maxKey ?? 84;
   const handRole = context.handRole === 'lower' || context.handRole === 'upper' ? context.handRole : 'any';
@@ -432,4 +492,75 @@ export function mapNoteToHighway(midiNote, context = {}) {
     openNote: false,
     laneBadges: { [laneIndex]: String(fingerHint) },
   };
+}
+
+/**
+ * Sequence-aware Piano highway mapper supporting Classic, Classic 88-Key, and
+ * Condensed Shared-Highway Dual-Manual (`LH ◆` + `RH ●`) modes.
+ */
+export function mapSequenceToHighway(shiftedNotes = [], options = {}) {
+  const config = getHighwayConfig({
+    ...options,
+    notes: shiftedNotes,
+  });
+
+  if (config.layoutMode !== 'condensed') {
+    const prevMidiByRole = { any: null, lower: null, upper: null };
+    const mappedNotes = shiftedNotes.map((n) => {
+      const role = n.handRole === 'lower' || n.handRole === 'upper' ? n.handRole : 'any';
+      const mapped = mapNoteToHighway(n.midi, {
+        layoutMode: config.layoutMode,
+        minKey: config.minKey,
+        maxKey: config.maxKey,
+        handRole: role,
+        prevMidi: prevMidiByRole[role],
+      });
+      prevMidiByRole[role] = n.midi;
+      return { ...n, ...mapped };
+    });
+    return { mappedNotes, config };
+  }
+
+  const prevMidiByHand = { lh: null, rh: null };
+  const mappedNotes = shiftedNotes.map((n) => {
+    const rawRole =
+      n.handRole === 'lower' || n.handRole === 'lh'
+        ? 'lower'
+        : n.handRole === 'upper' || n.handRole === 'rh'
+          ? 'upper'
+          : 'any';
+    const predictedHand =
+      rawRole === 'lower' || (rawRole === 'any' && Math.round(n.midi) < config.splitMidi) ? 'lh' : 'rh';
+    const mapped = mapNoteToHighway(n.midi, {
+      layoutMode: 'condensed',
+      spanSemitones: config.spanSemitones,
+      lhBaseMidi: config.lhBaseMidi,
+      rhBaseMidi: config.rhBaseMidi,
+      splitMidi: config.splitMidi,
+      handRole: rawRole,
+      prevMidi: prevMidiByHand[predictedHand],
+    });
+    prevMidiByHand[mapped.manualHand] = n.midi;
+    return { ...n, ...mapped };
+  });
+
+  // Tag simultaneous same-lane LH + RH overlaps so 2D renderer splits them left/right cleanly
+  for (let i = 0; i < mappedNotes.length; i += 1) {
+    const a = mappedNotes[i];
+    for (let j = i + 1; j < mappedNotes.length; j += 1) {
+      const b = mappedNotes[j];
+      if (b.startTime > a.endTime + 0.04) break;
+      if (
+        a.primaryLane === b.primaryLane &&
+        a.manualHand !== b.manualHand &&
+        a.startTime < b.endTime + 0.04 &&
+        b.startTime < a.endTime + 0.04
+      ) {
+        a.subLaneSlot = a.manualHand === 'lh' ? 'lh_half' : 'rh_half';
+        b.subLaneSlot = b.manualHand === 'lh' ? 'lh_half' : 'rh_half';
+      }
+    }
+  }
+
+  return { mappedNotes, config };
 }
