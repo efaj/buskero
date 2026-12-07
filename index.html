@@ -310,6 +310,75 @@
 
                 <div id="piano-options" class="option-group" hidden>
                   <p class="helper-note" id="midi-device-summary">Checking Web MIDI availability…</p>
+
+                  <label class="field-label" for="piano-layout-mode-select">Piano Highway View</label>
+                  <select id="piano-layout-mode-select" class="text-control">
+                    <option value="condensed" selected>Shared LH + RH Highway (Condensed Organ View)</option>
+                    <option value="classic">Classic Auto-Framed Keyboard</option>
+                    <option value="classic_88">Classic Full 88-Key Piano (A0–C8)</option>
+                  </select>
+
+                  <div id="piano-condensed-fields" class="option-group">
+                    <div class="piano-config-grid">
+                      <div class="option-cell">
+                        <label class="field-label" for="piano-highway-octaves-select">Highway Octaves</label>
+                        <select id="piano-highway-octaves-select" class="text-control">
+                          <option value="2">2 Oct (25 Keys)</option>
+                          <option value="3" selected>3 Oct (37 Keys)</option>
+                          <option value="4">4 Oct (49 Keys)</option>
+                          <option value="5">5 Oct (61 Keys)</option>
+                        </select>
+                      </div>
+                      <div class="option-cell">
+                        <label class="field-label" for="piano-lh-octave-select">Left Hand Base</label>
+                        <select id="piano-lh-octave-select" class="text-control">
+                          <option value="auto">Auto Fit</option>
+                          <option value="1">C1 (Low 88)</option>
+                          <option value="2" selected>C2 (61-Key)</option>
+                          <option value="3">C3</option>
+                          <option value="4">C4</option>
+                        </select>
+                      </div>
+                      <div class="option-cell">
+                        <label class="field-label" for="piano-rh-octave-select">Right Hand Base</label>
+                        <select id="piano-rh-octave-select" class="text-control">
+                          <option value="auto">Auto Fit</option>
+                          <option value="3">C3</option>
+                          <option value="4" selected>C4 (Middle C)</option>
+                          <option value="5">C5 (+1 Oct)</option>
+                          <option value="6">C6</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="legend-grid piano-legend" aria-label="Piano dual-manual color and shape key">
+                      <span class="legend-chip"><span class="shape-dot shape-lh" aria-hidden="true">◆</span> Left Hand (Lower)</span>
+                      <span class="legend-chip"><span class="shape-dot shape-rh" aria-hidden="true">●</span> Right Hand (Upper)</span>
+                    </div>
+                  </div>
+
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="piano-octave-flexible-checkbox">
+                    <span>Flexible octave matching (accept any octave — handy before shifting 2nd keyboard)</span>
+                  </label>
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="piano-synth-monitor-checkbox">
+                    <span>Play Buskero synth audio on incoming MIDI keypresses</span>
+                  </label>
+
+                  <p class="status-pill" id="midi-live-monitor" role="status">Live MIDI: Connect MIDI and press a key to inspect port &amp; channel</p>
+
+                  <details class="sub-disclosure" id="midi-mapping-details" hidden>
+                    <summary id="midi-mapping-summary">MIDI Keyboard Mapping &amp; Channels</summary>
+                    <div class="disclosure-body">
+                      <div id="midi-device-mappings-list" class="midi-device-list" role="group" aria-label="Connected MIDI port mappings"></div>
+                      <label class="checkbox-row" id="midi-show-aux-row" hidden>
+                        <input type="checkbox" id="midi-show-aux-checkbox">
+                        <span>Show auxiliary DAW / Editor / DIN / Midi Through ports</span>
+                      </label>
+                    </div>
+                  </details>
+
                   <div class="input-actions">
                     <button type="button" id="piano-calibrate-btn" class="btn primary btn-sm">Guided Piano Setup…</button>
                     <button type="button" id="piano-reset-cal-btn" class="btn secondary btn-sm" hidden>Reset</button>
@@ -777,6 +846,31 @@
       <span data-slot="name"></span>
       <span data-slot="cents"></span>
     </li>
+  </template>
+
+  <template id="midi-device-row-template">
+    <fieldset class="midi-device-row">
+      <legend class="visually-hidden" data-slot="legend"></legend>
+      <div class="track-row-info">
+        <span class="track-row-title" data-slot="name"></span>
+        <span class="track-row-meta" data-slot="meta"></span>
+      </div>
+      <div class="midi-device-controls">
+        <select class="text-control" data-slot="role" aria-label="Assigned manual hand">
+          <option value="auto">Auto Hand (Split C4)</option>
+          <option value="lh">Left Hand (LH ◆)</option>
+          <option value="rh">Right Hand (RH ●)</option>
+          <option value="ignore">Ignore Port</option>
+        </select>
+        <select class="text-control" data-slot="octave" aria-label="Software octave shift">
+          <option value="-2">-2 Oct</option>
+          <option value="-1">-1 Oct</option>
+          <option value="0" selected>0 Oct</option>
+          <option value="1">+1 Oct</option>
+          <option value="2">+2 Oct</option>
+        </select>
+      </div>
+    </fieldset>
   </template>
 
   <template id="track-routing-row-template">

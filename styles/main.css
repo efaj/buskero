@@ -835,6 +835,45 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  .piano-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .piano-config-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  @media (max-width: 520px) {
+    .piano-config-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .midi-device-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .midi-device-row {
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0.45rem 0.55rem;
+    background-color: var(--bg-canvas);
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-inline-size: 0;
+  }
+
+  .midi-device-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
+    gap: 0.4rem;
+  }
+
   .legend-chip {
     display: inline-flex;
     align-items: center;
@@ -859,6 +898,8 @@
   .shape-push { color: #ff6b2b; }
   .shape-pull { color: #00b4ff; }
   .shape-air { color: #f59e0b; }
+  .shape-lh { color: #34d399; }
+  .shape-rh { color: #38bdf8; }
 
   .status-pill {
     padding: 0.4rem 0.6rem;
