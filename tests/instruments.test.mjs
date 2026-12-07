@@ -180,4 +180,10 @@ test('Piano frames octave bounds cleanly and computes black/white geometry', () 
   assert.equal(split.mappedNotes[1].secondaryBadge, 'U·F1');
   assert.equal(split.mappedNotes[2].secondaryBadge, 'L·F5'); // 60 - 67 = -7 within Lower stream
   assert.equal(split.mappedNotes[3].secondaryBadge, 'U·F4'); // 76 - 72 = +4 within Upper stream
+
+  // Classic full 88-key mode spans A0 (21) .. C8 (108)
+  const cfg88 = piano.getHighwayConfig({ pianoLayoutMode: 'classic_88' });
+  assert.equal(cfg88.minKey, 21);
+  assert.equal(cfg88.maxKey, 108);
+  assert.equal(cfg88.lanes.length, 88);
 });

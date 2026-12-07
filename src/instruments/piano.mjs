@@ -145,48 +145,164 @@ export function computeKeyboardRange(notes = [], options = {}) {
   return { minKey, maxKey };
 }
 
-export function getHighwayConfig(options = {}) {
-  const { minKey, maxKey } = computeKeyboardRange(options.notes ?? [], {
-    calibratedMinKey: options.pianoMinKey,
-    calibratedMaxKey: options.pianoMaxKey,
-  });
+function buildProportionalKeyLanes(
+  baseMidi,
+  spanSemitones,
+  { condensed = false, lhBaseMidi = baseMidi, rhBaseMidi = baseMidi } = {},
+) {
   const lanes = [];
   let whiteCount = 0;
-  for (let m = minKey; m <= maxKey; m += 1) {
-    if (!isBlackKey(m)) whiteCount += 1;
+  for (let off = 0; off <= spanSemitones; off += 1) {
+    if (!isBlackKey(baseMidi + off)) whiteCount += 1;
   }
 
   let whiteIndex = 0;
-  for (let m = minKey; m <= maxKey; m += 1) {
+  for (let off = 0; off <= spanSemitones; off += 1) {
+    const m = baseMidi + off;
     const black = isBlackKey(m);
-    const name = midiToNoteName(m);
     const isC = ((m % 12) + 12) % 12 === 0;
     const xNorm = black ? (whiteIndex - 0.32) / whiteCount : whiteIndex / whiteCount;
     const widthNorm = black ? 0.64 / whiteCount : 1 / whiteCount;
 
-    lanes.push({
-      index: m - minKey,
-      midi: m,
-      id: `key-${m}`,
-      label: isC || !black ? name : name.replace(/\d+$/, ''),
-      sublabel: name,
-      group: m < 60 ? 'lh' : 'rh',
-      isAccidental: black,
-      isC,
-      xNorm,
-      widthNorm,
-      widthWeight: black ? 0.64 : 1,
-      color: black ? '#a78bfa' : '#38bdf8',
-    });
+    if (condensed) {
+      const lhMidi = lhBaseMidi + off;
+      const rhMidi = rhBaseMidi + off;
+      const lhName = midiToNoteName(lhMidi);
+      const rhName = midiToNoteName(rhMidi);
+      const pcLabel = rhName.replace(/-?\d+$/, '');
+      lanes.push({
+        index: off,
+        midi: rhMidi,
+        lhMidi,
+        rhMidi,
+        relativeSemitone: off,
+        id: `shared-key-${off}`,
+        label: isC ? `${lhName}/${rhName}` : pcLabel,
+        sublabel: isC ? `L:${lhName}·R:${rhName}` : pcLabel,
+        lhLabel: lhName,
+        rhLabel: rhName,
+        group: 'shared',
+        isAccidental: black,
+        isC,
+        xNorm,
+        widthNorm,
+        widthWeight: black ? 0.64 : 1,
+        color: black ? '#a78bfa' : '#38bdf8',
+      });
+    } else {
+      const name = midiToNoteName(m);
+      lanes.push({
+        index: off,
+        midi: m,
+        id: `key-${m}`,
+        label: isC || !black ? name : name.replace(/\d+$/, ''),
+        sublabel: name,
+        group: m < 60 ? 'lh' : 'rh',
+        isAccidental: black,
+        isC,
+        xNorm,
+        widthNorm,
+        widthWeight: black ? 0.64 : 1,
+        color: black ? '#a78bfa' : '#38bdf8',
+      });
+    }
 
     if (!black) whiteIndex += 1;
   }
 
+  return { lanes, whiteCount };
+}
+
+export function getHighwayConfig(options = {}) {
+  const layoutMode =
+    options.pianoLayoutMode === 'condensed' || options.pianoLayoutMode === 'classic_88'
+      ? options.pianoLayoutMode
+      : 'classic';
+
+  if (layoutMode === 'condensed') {
+    const { sharedOctaves, spanSemitones, lhBaseMidi, rhBaseMidi, splitMidi } = resolveManualBaseMidis(
+      options.notes ?? [],
+      {
+        sharedOctaves: options.pianoHighwayOctaves ?? options.pianoSharedOctaves ?? 3,
+        lhOctave: options.pianoLhOctave ?? '2',
+        rhOctave: options.pianoRhOctave ?? '4',
+        splitMidi: options.pianoSplitMidi ?? 60,
+      },
+    );
+    const { lanes, whiteCount } = buildProportionalKeyLanes(lhBaseMidi, spanSemitones, {
+      condensed: true,
+      lhBaseMidi,
+      rhBaseMidi,
+    });
+    const octGap = Math.round((rhBaseMidi - lhBaseMidi) / 12);
+    const gapText = `${octGap >= 0 ? '+' : ''}${octGap} oct`;
+    const lhRange = `${midiToNoteName(lhBaseMidi)}–${midiToNoteName(lhBaseMidi + spanSemitones)}`;
+    const rhRange = `${midiToNoteName(rhBaseMidi)}–${midiToNoteName(rhBaseMidi + spanSemitones)}`;
+
+    return {
+      id: 'piano',
+      layoutMode: 'condensed',
+      name: `Piano Shared ${sharedOctaves}-Oct (LH ${lhRange} | RH ${rhRange})`,
+      sharedOctaves,
+      spanSemitones,
+      lhBaseMidi,
+      rhBaseMidi,
+      splitMidi,
+      manualOctaveGap: octGap,
+      minKey: lhBaseMidi,
+      maxKey: lhBaseMidi + spanSemitones,
+      whiteCount,
+      lanes,
+      manuals: [
+        {
+          id: 'lh',
+          rowIndex: 0,
+          shortLabel: 'LH',
+          symbol: '◆',
+          shape: 'diamond',
+          color: '#34d399',
+          colorAccidental: '#10b981',
+          rangeLabel: lhRange,
+          label: `◆ LH ${lhRange}`,
+        },
+        {
+          id: 'rh',
+          rowIndex: 1,
+          shortLabel: 'RH',
+          symbol: '●',
+          shape: 'circle',
+          color: '#38bdf8',
+          colorAccidental: '#c084fc',
+          rangeLabel: `${rhRange} (${gapText})`,
+          label: `● RH ${rhRange} (${gapText})`,
+        },
+      ],
+      groups: [
+        {
+          id: 'shared',
+          label: `Shared ${sharedOctaves}-Octave Dual Manual (${lhRange} ◆ | ${rhRange} ●)`,
+          startLane: 0,
+          endLane: lanes.length - 1,
+        },
+      ],
+    };
+  }
+
+  const { minKey, maxKey } = computeKeyboardRange(options.notes ?? [], {
+    layoutMode,
+    calibratedMinKey: options.pianoMinKey,
+    calibratedMaxKey: options.pianoMaxKey,
+  });
+  const { lanes, whiteCount } = buildProportionalKeyLanes(minKey, maxKey - minKey);
   const hasSplitRoles = (options.notes ?? []).some((n) => n.handRole === 'lower' || n.handRole === 'upper');
 
   return {
     id: 'piano',
-    name: `Piano (${midiToNoteName(minKey)} – ${midiToNoteName(maxKey)})`,
+    layoutMode,
+    name:
+      layoutMode === 'classic_88'
+        ? 'Piano (A0 – C8 · 88 Keys)'
+        : `Piano (${midiToNoteName(minKey)} – ${midiToNoteName(maxKey)})`,
     minKey,
     maxKey,
     whiteCount,
