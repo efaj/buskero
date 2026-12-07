@@ -1,4 +1,4 @@
-import { MidiInputController } from './audio/midiInput.mjs';
+import { MidiInputController, normalizeMidiDeviceKey } from './audio/midiInput.mjs';
 import { buildEffectiveMidiOffsets, getCalibrationPresetKey } from './audio/pitchCalibration.mjs';
 import { MicrophoneInputController } from './audio/pitchDetector.mjs';
 import { SynthEngine } from './audio/synthEngine.mjs';
@@ -49,6 +49,15 @@ const state = {
   concertinaSolverMode: savedPrefs.concertinaSolverMode,
   concertinaPolyphonyMode: savedPrefs.concertinaPolyphonyMode,
   polyphonicPresetConstraints: savedPrefs.polyphonicPresetConstraints,
+  pianoLayoutMode: savedPrefs.pianoLayoutMode,
+  pianoHighwayOctaves: savedPrefs.pianoHighwayOctaves,
+  pianoLhOctave: savedPrefs.pianoLhOctave,
+  pianoRhOctave: savedPrefs.pianoRhOctave,
+  pianoSplitMidi: savedPrefs.pianoSplitMidi,
+  pianoOctaveFlexible: savedPrefs.pianoOctaveFlexible,
+  pianoSynthMonitor: savedPrefs.pianoSynthMonitor,
+  midiDeviceConfigs: { ...savedPrefs.midiDeviceConfigs },
+  showAuxMidiPorts: false,
   playMode: savedPrefs.playMode,
   tempoPct: savedPrefs.tempoPct,
   lookaheadSec: savedPrefs.lookaheadSec,
@@ -167,6 +176,20 @@ const els = {
   concertinaClarityOutput: document.getElementById('concertina-clarity-output'),
   pianoOptions: document.getElementById('piano-options'),
   midiDeviceSummary: document.getElementById('midi-device-summary'),
+  pianoLayoutModeSelect: document.getElementById('piano-layout-mode-select'),
+  pianoCondensedFields: document.getElementById('piano-condensed-fields'),
+  pianoHighwayOctavesSelect: document.getElementById('piano-highway-octaves-select'),
+  pianoLhOctaveSelect: document.getElementById('piano-lh-octave-select'),
+  pianoRhOctaveSelect: document.getElementById('piano-rh-octave-select'),
+  pianoOctaveFlexibleCheckbox: document.getElementById('piano-octave-flexible-checkbox'),
+  pianoSynthMonitorCheckbox: document.getElementById('piano-synth-monitor-checkbox'),
+  midiLiveMonitor: document.getElementById('midi-live-monitor'),
+  midiMappingDetails: document.getElementById('midi-mapping-details'),
+  midiMappingSummary: document.getElementById('midi-mapping-summary'),
+  midiDeviceMappingsList: document.getElementById('midi-device-mappings-list'),
+  midiShowAuxRow: document.getElementById('midi-show-aux-row'),
+  midiShowAuxCheckbox: document.getElementById('midi-show-aux-checkbox'),
+  midiDeviceRowTemplate: document.getElementById('midi-device-row-template'),
   pianoCalibrateBtn: document.getElementById('piano-calibrate-btn'),
   pianoResetCalBtn: document.getElementById('piano-reset-cal-btn'),
   pianoCalibrateStatus: document.getElementById('piano-calibrate-status'),
@@ -330,6 +353,7 @@ function publishCastFrameNow({ force = false, now = performance.now() } = {}) {
     viewMode: state.activeViewMode,
     lookaheadSec: state.lookaheadSec,
     activeMidiKeys: midiInput.activeKeys,
+    activeMidiByHand: midiInput.activeByHand,
     detectedPitch: state.latestPitch,
     gameSnapshot: game.getSnapshot(),
     hitEffects: game.hitEffects,
@@ -596,6 +620,10 @@ function syncActiveCalibrationProfile() {
   }
 
   const pianoProfile = localStore.getCalibrationProfile('piano:default');
+  game.setPianoOptions({
+    octaveFlexible: state.pianoOctaveFlexible,
+    physicalRange: pianoProfile?.pianoRange ?? null,
+  });
   els.pianoResetCalBtn.hidden = !pianoProfile;
   if (pianoProfile) {
     const parts = [];
@@ -1191,6 +1219,11 @@ function rebuildChartFromCurrentSong() {
     polyphonyMode: state.concertinaPolyphonyMode,
     pianoMinKey: pianoRange?.minKey,
     pianoMaxKey: pianoRange?.maxKey,
+    pianoLayoutMode: state.pianoLayoutMode,
+    pianoHighwayOctaves: state.pianoHighwayOctaves,
+    pianoLhOctave: state.pianoLhOctave,
+    pianoRhOctave: state.pianoRhOctave,
+    pianoSplitMidi: state.pianoSplitMidi,
   });
 
   const highwaySet = splitActive
@@ -1383,8 +1416,84 @@ function syncTransportUI() {
   els.timeReadout.textContent = `${formatSeconds(clampedTime)} / ${formatSeconds(duration)}`;
 }
 
+function updateMidiDeviceConfig(deviceKey, patch) {
+  const cleanKey = normalizeMidiDeviceKey({ deviceKey });
+  const prev = state.midiDeviceConfigs[cleanKey] ?? { octaveShift: 0, handRole: 'auto' };
+  const nextEntry = { ...prev, ...patch };
+  const nextConfigs = { ...state.midiDeviceConfigs, [cleanKey]: nextEntry };
+  const saved = localStore.savePreferences({ midiDeviceConfigs: nextConfigs });
+  state.midiDeviceConfigs = { ...saved.midiDeviceConfigs };
+  midiInput.setDeviceConfigs(state.midiDeviceConfigs);
+}
+
+function renderMidiDeviceMappingList(status) {
+  const allDevices = status?.devices ?? [];
+  const primaryDevices = allDevices.filter((d) => !d.isAuxiliary);
+  const auxDevices = allDevices.filter((d) => d.isAuxiliary);
+  const visibleDevices = state.showAuxMidiPorts ? allDevices : primaryDevices.length > 0 ? primaryDevices : allDevices;
+
+  els.midiMappingDetails.hidden = allDevices.length === 0;
+  els.midiShowAuxRow.hidden = auxDevices.length === 0;
+  els.midiShowAuxCheckbox.checked = state.showAuxMidiPorts;
+
+  if (primaryDevices.length >= 2) {
+    els.midiMappingDetails.open = true;
+    els.midiMappingSummary.textContent = `MIDI Keyboards Detected (${primaryDevices.length}) · Assign LH / RH & Octave`;
+  } else {
+    els.midiMappingSummary.textContent =
+      auxDevices.length > 0
+        ? `MIDI Port Mapping & Channels (${visibleDevices.length} active · ${auxDevices.length} aux)`
+        : 'MIDI Port Mapping & Channels';
+  }
+
+  const rows = visibleDevices.map((dev) => {
+    const frag = els.midiDeviceRowTemplate.content.cloneNode(true);
+    const fieldset = frag.querySelector('.midi-device-row');
+    const legend = frag.querySelector('[data-slot="legend"]');
+    const nameEl = frag.querySelector('[data-slot="name"]');
+    const metaEl = frag.querySelector('[data-slot="meta"]');
+    const roleSelect = frag.querySelector('[data-slot="role"]');
+    const octaveSelect = frag.querySelector('[data-slot="octave"]');
+
+    const auxTag = dev.isAuxiliary ? ' (Aux)' : '';
+    legend.textContent = `Mapping for ${dev.name}`;
+    nameEl.textContent = `${dev.name}${auxTag}`;
+
+    const chList = dev.seenChannels?.length ? `Ch ${dev.seenChannels.join(',')}` : 'No notes yet';
+    const lastPart = dev.lastNoteName ? ` · Last ${dev.lastNoteName}` : '';
+    metaEl.textContent = `${chList}${lastPart} · ${dev.rxNoteCount ?? 0} rx`;
+
+    const savedCfg = state.midiDeviceConfigs[dev.deviceKey] ?? {
+      handRole: dev.handRole ?? 'auto',
+      octaveShift: dev.octaveShift ?? 0,
+    };
+    roleSelect.value = savedCfg.handRole ?? 'auto';
+    octaveSelect.value = String(savedCfg.octaveShift ?? 0);
+
+    roleSelect.addEventListener('change', () => {
+      updateMidiDeviceConfig(dev.deviceKey, { handRole: roleSelect.value });
+    });
+    octaveSelect.addEventListener('change', () => {
+      updateMidiDeviceConfig(dev.deviceKey, { octaveShift: Number(octaveSelect.value) || 0 });
+    });
+
+    return fieldset;
+  });
+
+  els.midiDeviceMappingsList.replaceChildren(...rows);
+}
+
 function syncMidiDeviceUI(status) {
   if (state.instrumentId !== 'piano') return;
+  renderMidiDeviceMappingList(status);
+
+  if (status.lastActivity) {
+    const act = status.lastActivity;
+    const roleTag = act.handRole && act.handRole !== 'auto' ? ` · ${act.handRole.toUpperCase()}` : '';
+    els.midiLiveMonitor.textContent = `Live MIDI: ${act.deviceName} · Ch ${act.channel} · ${act.noteName} (MIDI ${act.midi})${roleTag}`;
+    els.midiLiveMonitor.dataset.state = 'active';
+  }
+
   if (!status.supported) {
     els.midiDeviceSummary.textContent =
       'Web MIDI unavailable in this browser. Use computer keys (A–K) or click on-screen piano keys.';
@@ -1406,7 +1515,9 @@ function syncMidiDeviceUI(status) {
     );
     return;
   }
-  const names = status.devices.map((d) => d.name).join(', ');
+  const primary = status.devices.filter((d) => !d.isAuxiliary);
+  const shown = primary.length > 0 ? primary : status.devices;
+  const names = shown.map((d) => d.name).join(', ');
   els.midiDeviceSummary.textContent = `Connected MIDI: ${names}`;
   setInputStatus(`MIDI Ready: ${names}`, 'active');
 }
@@ -1783,6 +1894,18 @@ function applySavedPreferencesToUI() {
   els.concertinaSolverSelect.value = state.concertinaSolverMode;
   els.concertinaPolyphonySelect.value = state.concertinaPolyphonyMode;
   els.polyphonicConstraintsCheckbox.checked = state.polyphonicPresetConstraints;
+  els.pianoLayoutModeSelect.value = state.pianoLayoutMode;
+  els.pianoCondensedFields.hidden = state.pianoLayoutMode !== 'condensed';
+  els.pianoHighwayOctavesSelect.value = String(state.pianoHighwayOctaves);
+  els.pianoLhOctaveSelect.value = state.pianoLhOctave;
+  els.pianoRhOctaveSelect.value = state.pianoRhOctave;
+  els.pianoOctaveFlexibleCheckbox.checked = state.pianoOctaveFlexible;
+  els.pianoSynthMonitorCheckbox.checked = state.pianoSynthMonitor;
+  midiInput.setDeviceConfigs(state.midiDeviceConfigs);
+  game.setPianoOptions({
+    octaveFlexible: state.pianoOctaveFlexible,
+    physicalRange: localStore.getCalibrationProfile('piano:default')?.pianoRange ?? null,
+  });
   els.castDimLocalCheckbox.checked = state.castDimLocalStage;
   els.castAppIdInput.value = state.castReceiverAppId;
   syncActiveCalibrationProfile();
@@ -2044,6 +2167,50 @@ function bindEvents() {
     syncMidiDeviceUI(status);
   });
 
+  els.pianoLayoutModeSelect.addEventListener('change', () => {
+    state.pianoLayoutMode = els.pianoLayoutModeSelect.value;
+    els.pianoCondensedFields.hidden = state.pianoLayoutMode !== 'condensed';
+    localStore.savePreferences({ pianoLayoutMode: state.pianoLayoutMode });
+    rebuildChartFromCurrentSong();
+  });
+
+  els.pianoHighwayOctavesSelect.addEventListener('change', () => {
+    state.pianoHighwayOctaves = Math.max(2, Math.min(5, Number(els.pianoHighwayOctavesSelect.value) || 3));
+    localStore.savePreferences({ pianoHighwayOctaves: state.pianoHighwayOctaves });
+    rebuildChartFromCurrentSong();
+  });
+
+  els.pianoLhOctaveSelect.addEventListener('change', () => {
+    state.pianoLhOctave = els.pianoLhOctaveSelect.value;
+    localStore.savePreferences({ pianoLhOctave: state.pianoLhOctave });
+    rebuildChartFromCurrentSong();
+  });
+
+  els.pianoRhOctaveSelect.addEventListener('change', () => {
+    state.pianoRhOctave = els.pianoRhOctaveSelect.value;
+    localStore.savePreferences({ pianoRhOctave: state.pianoRhOctave });
+    rebuildChartFromCurrentSong();
+  });
+
+  els.pianoOctaveFlexibleCheckbox.addEventListener('change', () => {
+    state.pianoOctaveFlexible = els.pianoOctaveFlexibleCheckbox.checked;
+    localStore.savePreferences({ pianoOctaveFlexible: state.pianoOctaveFlexible });
+    game.setPianoOptions({
+      octaveFlexible: state.pianoOctaveFlexible,
+      physicalRange: state.activeCalibrationProfile?.pianoRange ?? null,
+    });
+  });
+
+  els.pianoSynthMonitorCheckbox.addEventListener('change', () => {
+    state.pianoSynthMonitor = els.pianoSynthMonitorCheckbox.checked;
+    localStore.savePreferences({ pianoSynthMonitor: state.pianoSynthMonitor });
+  });
+
+  els.midiShowAuxCheckbox.addEventListener('change', () => {
+    state.showAuxMidiPorts = els.midiShowAuxCheckbox.checked;
+    syncMidiDeviceUI(midiInput.getStatus());
+  });
+
   // Navigation & Pause Menu actions
   els.startSessionBtn.addEventListener('click', () => enterGameplayStage({ autoPlay: true }));
   els.openPauseMenuBtn.addEventListener('click', openPauseMenu);
@@ -2188,6 +2355,14 @@ function bindEvents() {
     state.concertinaSolverMode = resetPrefs.concertinaSolverMode;
     state.concertinaPolyphonyMode = resetPrefs.concertinaPolyphonyMode;
     state.polyphonicPresetConstraints = resetPrefs.polyphonicPresetConstraints;
+    state.pianoLayoutMode = resetPrefs.pianoLayoutMode;
+    state.pianoHighwayOctaves = resetPrefs.pianoHighwayOctaves;
+    state.pianoLhOctave = resetPrefs.pianoLhOctave;
+    state.pianoRhOctave = resetPrefs.pianoRhOctave;
+    state.pianoSplitMidi = resetPrefs.pianoSplitMidi;
+    state.pianoOctaveFlexible = resetPrefs.pianoOctaveFlexible;
+    state.pianoSynthMonitor = resetPrefs.pianoSynthMonitor;
+    state.midiDeviceConfigs = { ...resetPrefs.midiDeviceConfigs };
     state.playMode = resetPrefs.playMode;
     state.tempoPct = resetPrefs.tempoPct;
     state.lookaheadSec = resetPrefs.lookaheadSec;
@@ -2359,8 +2534,17 @@ function bindEvents() {
   midiInput.onNoteEvent((ev) => {
     if (state.instrumentId !== 'piano') return;
     if (ev.type === 'noteOn') {
-      game.notifyMidiNoteOn(ev.midi);
-      if (ev.source === 'keyboard') {
+      game.notifyMidiNoteOn(ev.midi, ev.handRole);
+      if (ev.source === 'midi') {
+        const status = midiInput.getStatus();
+        const roleTag = ev.handRole && ev.handRole !== 'auto' ? ` · ${ev.handRole.toUpperCase()}` : '';
+        const actNote = status.lastActivity?.noteName ?? '';
+        els.midiLiveMonitor.textContent = `Live MIDI: ${ev.deviceName || 'Keyboard'} · Ch ${ev.channel ?? 1} · ${actNote} (MIDI ${ev.midi})${roleTag}`;
+        els.midiLiveMonitor.dataset.state = 'active';
+        if (state.pianoSynthMonitor) {
+          synth.playPreviewNote(ev.midi, 0.22, 'piano').catch(() => {});
+        }
+      } else if (ev.source === 'keyboard') {
         synth.playPreviewNote(ev.midi, 0.22, 'piano').catch(() => {});
       }
     }
@@ -2412,6 +2596,7 @@ function simulationTick() {
   const snap = game.update(dt, {
     pitch: state.latestPitch,
     activeMidiKeys: midiInput.activeKeys,
+    activeMidiByHand: midiInput.activeByHand,
   });
 
   if (snap.didLoopWrap) {
@@ -2532,6 +2717,7 @@ function renderLoop(timestamp) {
         songTime: snap.songTime,
         bpm: state.parsedMidi?.bpm ?? 120,
         activeMidiKeys: midiInput.activeKeys,
+        activeMidiByHand: midiInput.activeByHand,
         detectedPitch: state.latestPitch,
         gameSnapshot: snap,
         hitEffects: game.hitEffects,
