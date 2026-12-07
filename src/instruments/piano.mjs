@@ -6,10 +6,109 @@ export function isBlackKey(midi) {
   return BLACK_KEY_PCS.has(((midi % 12) + 12) % 12);
 }
 
+export function cMidiForOctave(octave = 4) {
+  const oct = Math.max(0, Math.min(7, Math.round(Number(octave) || 0)));
+  return (oct + 1) * 12;
+}
+
 /**
- * Determine a clean octave-padded [minKey..maxKey] keyboard span from song notes.
+ * Fold an arbitrary 88-key MIDI pitch into `[baseMidi .. baseMidi + spanSemitones]`
+ * by whole octaves (`±12`) without ever mashing out-of-window notes onto the edges.
+ */
+export function foldMidiIntoManualWindow(midi, baseMidi, spanSemitones = 36) {
+  const rounded = Math.round(midi);
+  let rel = rounded - baseMidi;
+  let octaveFoldOffset = 0;
+  while (rel < 0) {
+    rel += 12;
+    octaveFoldOffset -= 1;
+  }
+  while (rel > spanSemitones) {
+    rel -= 12;
+    octaveFoldOffset += 1;
+  }
+  return {
+    laneIndex: rel,
+    foldedMidi: baseMidi + rel,
+    octaveFoldOffset,
+  };
+}
+
+/**
+ * Determine C-aligned Left Hand & Right Hand base anchors for the Condensed Dual-Manual highway.
+ */
+export function resolveManualBaseMidis(notes = [], options = {}) {
+  const sharedOctaves = Math.max(2, Math.min(5, Math.round(Number(options.sharedOctaves ?? 3) || 3)));
+  const spanSemitones = sharedOctaves * 12;
+  const splitMidi = Number.isFinite(Number(options.splitMidi)) ? Math.round(Number(options.splitMidi)) : 60;
+
+  const lhNotes = [];
+  const rhNotes = [];
+  for (const n of notes) {
+    const m = Math.round(n.midi);
+    const isLower =
+      n.handRole === 'lower' || n.handRole === 'lh' || (n.handRole !== 'upper' && n.handRole !== 'rh' && m < splitMidi);
+    if (isLower) lhNotes.push(m);
+    else rhNotes.push(m);
+  }
+
+  const pickBestOctave = (subset, candidates, defaultOct) => {
+    if (subset.length === 0) return cMidiForOctave(defaultOct);
+    let bestOct = candidates[0];
+    let bestHits = -1;
+    let bestDist = Infinity;
+    for (const oct of candidates) {
+      const base = cMidiForOctave(oct);
+      let hits = 0;
+      let penalty = 0;
+      for (const m of subset) {
+        if (m >= base && m <= base + spanSemitones) {
+          hits += 1;
+        } else {
+          penalty += Math.min(Math.abs(m - base), Math.abs(m - (base + spanSemitones)));
+        }
+      }
+      if (
+        hits > bestHits ||
+        (hits === bestHits && (penalty < bestDist || (penalty === bestDist && oct === defaultOct)))
+      ) {
+        bestHits = hits;
+        bestDist = penalty;
+        bestOct = oct;
+      }
+    }
+    return cMidiForOctave(bestOct);
+  };
+
+  const lhOpt = options.lhOctave ?? '2';
+  const rhOpt = options.rhOctave ?? '4';
+
+  const lhBaseMidi = lhOpt === 'auto' ? pickBestOctave(lhNotes, [1, 2, 3, 4], 2) : cMidiForOctave(Number(lhOpt));
+  let rhBaseMidi;
+  if (rhOpt === 'auto') {
+    const minRhOct = Math.max(2, Math.min(6, Math.floor(lhBaseMidi / 12) - 1 + 1));
+    const candidates = [3, 4, 5, 6].filter((o) => o >= minRhOct);
+    rhBaseMidi = pickBestOctave(rhNotes, candidates.length > 0 ? candidates : [4, 5], 4);
+  } else {
+    rhBaseMidi = cMidiForOctave(Number(rhOpt));
+  }
+
+  return {
+    sharedOctaves,
+    spanSemitones,
+    lhBaseMidi,
+    rhBaseMidi,
+    splitMidi,
+  };
+}
+
+/**
+ * Determine a clean octave-padded `[minKey..maxKey]` keyboard span for Classic mode.
  */
 export function computeKeyboardRange(notes = [], options = {}) {
+  if (options.layoutMode === 'classic_88') {
+    return { minKey: 21, maxKey: 108 };
+  }
   const calMin = Number(options.calibratedMinKey);
   const calMax = Number(options.calibratedMaxKey);
   if (Number.isFinite(calMin) && Number.isFinite(calMax) && calMax - calMin >= 12) {
@@ -110,11 +209,57 @@ export function getHighwayConfig(options = {}) {
 }
 
 /**
- * Heuristic melodic finger hint (1..5) based on split stream (`lower` / `upper`)
- * or Middle C (60) split and step direction.
+ * Project live pressed MIDI notes (plus optional `activeByHand`) onto condensed shared key lanes.
+ * @returns {Map<number, { lh: boolean, rh: boolean }>}
+ */
+export function resolveCondensedPianoKeyStates(config, activeMidiKeys, activeByHand = null) {
+  const states = new Map();
+  if (config?.layoutMode !== 'condensed') return states;
+
+  const markLane = (laneIndex, manual) => {
+    let entry = states.get(laneIndex);
+    if (!entry) {
+      entry = { lh: false, rh: false };
+      states.set(laneIndex, entry);
+    }
+    if (manual === 'lh') entry.lh = true;
+    if (manual === 'rh') entry.rh = true;
+  };
+
+  const span = config.spanSemitones ?? 36;
+  const splitMidi = config.splitMidi ?? 60;
+  const lhSet = activeByHand?.lh;
+  const rhSet = activeByHand?.rh;
+  const autoSet = activeByHand?.auto;
+
+  for (const rawMidi of activeMidiKeys ?? []) {
+    const m = Math.round(rawMidi);
+    const hasExplicitLh = Boolean(lhSet?.has(m));
+    const hasExplicitRh = Boolean(rhSet?.has(m));
+    const hasExplicitAuto = Boolean(autoSet?.has(m));
+    if (hasExplicitLh) {
+      markLane(foldMidiIntoManualWindow(m, config.lhBaseMidi, span).laneIndex, 'lh');
+    }
+    if (hasExplicitRh) {
+      markLane(foldMidiIntoManualWindow(m, config.rhBaseMidi, span).laneIndex, 'rh');
+    }
+    if (hasExplicitAuto || (!hasExplicitLh && !hasExplicitRh)) {
+      if (m < splitMidi) {
+        markLane(foldMidiIntoManualWindow(m, config.lhBaseMidi, span).laneIndex, 'lh');
+      } else {
+        markLane(foldMidiIntoManualWindow(m, config.rhBaseMidi, span).laneIndex, 'rh');
+      }
+    }
+  }
+  return states;
+}
+
+/**
+ * Heuristic melodic finger hint (`1..5`) based on stream/hand and step direction.
  */
 export function estimatePianoFinger(midi, prevMidi = null, handRole = 'any') {
-  const isRightHand = handRole === 'upper' ? true : handRole === 'lower' ? false : midi >= 60;
+  const isRightHand =
+    handRole === 'upper' || handRole === 'rh' ? true : handRole === 'lower' || handRole === 'lh' ? false : midi >= 60;
   if (prevMidi == null) {
     return isRightHand ? 1 : 5;
   }
