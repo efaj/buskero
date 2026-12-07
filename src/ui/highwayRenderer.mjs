@@ -1,3 +1,4 @@
+import { resolveCondensedPianoKeyStates } from '../instruments/piano.mjs';
 import { midiToSaxNoteName } from '../instruments/saxophone.mjs';
 import {
   BaseHighwayRenderer,
@@ -6,6 +7,7 @@ import {
   drawConcertinaHeaderHud,
   drawHeaderBar,
   drawIntonationGauge,
+  drawPianoManualHeaderHud,
   drawShapeSymbol,
   getStagePalette,
   roundRectPath,
@@ -117,7 +119,7 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     return null;
   }
 
-  render({ config, notes, songTime, bpm, activeMidiKeys, detectedPitch, gameSnapshot, hitEffects }) {
+  render({ config, notes, songTime, bpm, activeMidiKeys, activeMidiByHand, detectedPitch, gameSnapshot, hitEffects }) {
     if (!this.canvas || !this.ctx) return;
     const { width, height } = this._syncCanvasSize();
     const ctx = this.ctx;
@@ -130,7 +132,8 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
 
     const padX = 16;
     const isConcertina = config.id === 'concertina';
-    const headerH = isConcertina ? 56 : 54;
+    const isCondensedPiano = config.id === 'piano' && config.layoutMode === 'condensed';
+    const headerH = isConcertina || isCondensedPiano ? 56 : 54;
     const footerH = config.id === 'piano' ? 114 : config.id === 'saxophone' ? 112 : isConcertina ? 88 : 92;
     const plotX = padX;
     const plotW = width - padX * 2;
@@ -276,7 +279,7 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
           !note.unscored && note.chordGroupId ? (concertinaGroupSiblings.get(note.chordGroupId) ?? []) : [];
         this._drawConcertinaNote(ctx, note, siblings, config, laneGeoms, yTop, yBottom, isWaitingTarget, isDark);
       } else {
-        this._drawPianoNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget);
+        this._drawPianoNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget, isCondensedPiano);
       }
 
       ctx.restore();
@@ -310,7 +313,7 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
 
     // 5. Render instrument-specific Hit Bar / Footer
     if (config.id === 'piano') {
-      this._drawPianoFooter(ctx, laneGeoms, hitY, footerH, liveMidiSet, isDark);
+      this._drawPianoFooter(ctx, config, laneGeoms, hitY, footerH, liveMidiSet, activeMidiByHand, isDark);
     } else if (config.id === 'strings') {
       this.pianoHitZones = [];
       this._drawStringsFooter(ctx, laneGeoms, plotX, plotW, hitY, footerH, detectedPitch, gameSnapshot, isDark);
@@ -349,6 +352,16 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
         direction: activeDirection,
         upcomingAirCue,
         detectedPitch,
+        palette,
+        isDark,
+      });
+    } else if (isCondensedPiano) {
+      drawPianoManualHeaderHud(ctx, {
+        width: this.lastWidth,
+        headerH,
+        config,
+        laneGeoms,
+        activeMidiKeys: liveMidiSet,
         palette,
         isDark,
       });
@@ -398,7 +411,7 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
           ? `HOLD: ${target.badgeText} (Concert ${target.concertName})`
           : isConcertina
             ? target.waitPrompt || `${String(target.direction || 'push').toUpperCase()} • ${target.badgeText}`
-            : `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
+            : target.waitPrompt || `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
       drawCenterPill(ctx, width / 2, headerH + 26, msg, target.color || '#f59e0b', '#090d16');
     } else if (gameSnapshot?.lastJudgment && gameSnapshot.songTime - gameSnapshot.lastJudgment.time < 0.75) {
       const j = gameSnapshot.lastJudgment;
@@ -564,12 +577,19 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     ctx.fillText(note.badgeText, centerX, headY - 9);
   }
 
-  _drawPianoNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget) {
+  _drawPianoNote(ctx, note, laneGeoms, yTop, yBottom, isWaitingTarget, isCondensedPiano = false) {
     const lane = laneGeoms[note.primaryLane];
     if (!lane) return;
     const pad = lane.isAccidental ? 1 : 2;
-    const bx = lane.x + pad;
-    const bw = Math.max(8, lane.w - pad * 2);
+    let bx = lane.x + pad;
+    let bw = Math.max(8, lane.w - pad * 2);
+    if (note.subLaneSlot === 'lh_half') {
+      bx = lane.x + 1;
+      bw = Math.max(7, lane.w * 0.5 - 1.5);
+    } else if (note.subLaneSlot === 'rh_half') {
+      bx = lane.x + lane.w * 0.5 + 0.5;
+      bw = Math.max(7, lane.w * 0.5 - 1.5);
+    }
     const bh = Math.max(22, yBottom - yTop);
 
     roundRectPath(ctx, bx, yBottom - bh, bw, bh, 6);
@@ -578,6 +598,21 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     ctx.strokeStyle = isWaitingTarget ? '#fbbf24' : '#0f172a';
     ctx.lineWidth = isWaitingTarget ? 2.5 : 1.2;
     ctx.stroke();
+
+    if (isCondensedPiano) {
+      const shapeY = bh >= 34 ? yBottom - 26 : yBottom - bh * 0.5;
+      if (bw >= 12) {
+        drawShapeSymbol(ctx, note.shape, bx + bw / 2, shapeY, Math.min(5, bw * 0.28), '#090d16', '#f8fafc');
+      }
+      if (bw >= 18) {
+        ctx.fillStyle = '#090d16';
+        ctx.font = '800 9.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(note.badgeText || note.noteName, bx + bw / 2, yBottom - 10);
+      }
+      return;
+    }
 
     if (bw >= 18) {
       ctx.fillStyle = '#090d16';
@@ -687,23 +722,40 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
     drawIntonationGauge(ctx, plotX, plotW, hitY + 68, detectedPitch, readout, isDark);
   }
 
-  _drawPianoFooter(ctx, laneGeoms, hitY, footerH, liveMidiSet, isDark) {
+  _drawPianoFooter(ctx, config, laneGeoms, hitY, footerH, liveMidiSet, activeMidiByHand, isDark) {
     const keyTop = hitY + 2;
     const whiteH = footerH - 10;
     const blackH = whiteH * 0.62;
     const zones = [];
+    const isCondensed = config?.layoutMode === 'condensed';
+    const condensedStates = isCondensed ? resolveCondensedPianoKeyStates(config, liveMidiSet, activeMidiByHand) : null;
 
     for (const g of laneGeoms) {
       if (g.isAccidental) continue;
-      const pressed = liveMidiSet.has(g.midi);
+      const st = condensedStates?.get(g.index) ?? null;
+      const pressed = isCondensed ? Boolean(st?.lh || st?.rh) : liveMidiSet.has(g.midi);
       roundRectPath(ctx, g.x + 0.5, keyTop, g.w - 1, whiteH, 4);
-      ctx.fillStyle = pressed ? '#38bdf8' : '#f8fafc';
-      ctx.fill();
+      if (isCondensed && st?.lh && st?.rh) {
+        ctx.fillStyle = '#34d399';
+        ctx.fill();
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(g.x + g.w * 0.5, keyTop + 1, Math.max(1, g.w * 0.5 - 1), whiteH - 2);
+        roundRectPath(ctx, g.x + 0.5, keyTop, g.w - 1, whiteH, 4);
+      } else {
+        ctx.fillStyle = pressed ? (st?.lh && !st?.rh ? '#34d399' : '#38bdf8') : '#f8fafc';
+        ctx.fill();
+      }
       ctx.strokeStyle = isDark ? '#334155' : '#64748b';
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      if (g.isC || pressed) {
+      if (isCondensed && (g.isC || pressed)) {
+        ctx.fillStyle = pressed ? '#090d16' : '#334155';
+        ctx.font = '700 8.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`R:${g.rhLabel || g.sublabel}`, g.x + g.w / 2, keyTop + whiteH - 18);
+        ctx.fillText(`L:${g.lhLabel || ''}`, g.x + g.w / 2, keyTop + whiteH - 7);
+      } else if (g.isC || pressed) {
         ctx.fillStyle = pressed ? '#090d16' : '#334155';
         ctx.font = '700 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
@@ -715,10 +767,19 @@ export class Highway2DRenderer extends BaseHighwayRenderer {
 
     for (const g of laneGeoms) {
       if (!g.isAccidental) continue;
-      const pressed = liveMidiSet.has(g.midi);
+      const st = condensedStates?.get(g.index) ?? null;
+      const pressed = isCondensed ? Boolean(st?.lh || st?.rh) : liveMidiSet.has(g.midi);
       roundRectPath(ctx, g.x, keyTop, g.w, blackH, 3);
-      ctx.fillStyle = pressed ? '#c084fc' : '#0f172a';
-      ctx.fill();
+      if (isCondensed && st?.lh && st?.rh) {
+        ctx.fillStyle = '#10b981';
+        ctx.fill();
+        ctx.fillStyle = '#c084fc';
+        ctx.fillRect(g.x + g.w * 0.5, keyTop + 1, Math.max(1, g.w * 0.5 - 1), blackH - 2);
+        roundRectPath(ctx, g.x, keyTop, g.w, blackH, 3);
+      } else {
+        ctx.fillStyle = pressed ? (st?.lh && !st?.rh ? '#10b981' : '#c084fc') : '#0f172a';
+        ctx.fill();
+      }
       ctx.strokeStyle = pressed ? '#fef08a' : '#334155';
       ctx.lineWidth = 1;
       ctx.stroke();

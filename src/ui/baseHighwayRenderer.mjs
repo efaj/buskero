@@ -356,6 +356,61 @@ export function drawConcertinaHeaderHud(
   ctx.restore();
 }
 
+export function drawPianoManualHeaderHud(ctx, { width, headerH, config, laneGeoms, activeMidiKeys, palette, isDark }) {
+  ctx.save();
+  ctx.fillStyle = palette.headerBg;
+  ctx.fillRect(0, 0, width, headerH);
+
+  const manuals = config.manuals ?? [];
+  let cursorX = 16;
+  const pillY = 6;
+  const pillH = 22;
+  ctx.font = '800 10.5px system-ui, -apple-system, sans-serif';
+
+  for (const m of manuals) {
+    const label = `${m.symbol} ${m.shortLabel}: ${m.rangeLabel}`;
+    const pillW = Math.min(220, ctx.measureText(label).width + 18);
+    if (cursorX + pillW > width - 130) break;
+    roundRectPath(ctx, cursorX, pillY, pillW, pillH, 11);
+    ctx.fillStyle = m.id === 'lh' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(56, 189, 248, 0.16)';
+    ctx.fill();
+    ctx.strokeStyle = m.color;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cursorX + pillW / 2, pillY + pillH / 2 + 0.5);
+    cursorX += pillW + 8;
+  }
+
+  const liveCount = activeMidiKeys?.size ?? 0;
+  const rightText = liveCount > 0 ? `Held Keys: ${liveCount}` : `${config.sharedOctaves ?? 3}-Oct Shared Manual`;
+  ctx.fillStyle = liveCount > 0 ? (isDark ? '#f8fafc' : '#0f172a') : palette.muted;
+  ctx.font = liveCount > 0 ? '700 11px system-ui, sans-serif' : '600 11px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(rightText, width - 18, pillY + pillH / 2 + 0.5);
+
+  ctx.font = '700 10.5px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const g of laneGeoms) {
+    if (!g.isC || g.isAccidental) continue;
+    ctx.fillStyle = palette.text;
+    ctx.fillText(g.label, g.x + g.w / 2, headerH - 11);
+  }
+
+  ctx.strokeStyle = palette.divider;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(16, headerH);
+  ctx.lineTo(width - 16, headerH);
+  ctx.stroke();
+  ctx.restore();
+}
+
 /**
  * Coordinates replaceable 2D/3D renderers so activeMode, mounted DOM/canvas
  * state, GPU capability fallback, and synchronous fallback re-entrancy stay
