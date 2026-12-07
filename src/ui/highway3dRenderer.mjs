@@ -182,6 +182,32 @@ export function computeStringsRackMetrics(layout, stringCount = 4) {
   };
 }
 
+export function computePianoManualRackMetrics(layout) {
+  const safeDepthSpan = Math.max(320, Number(layout?.depthSpan) || 440);
+  const hurdleUnitPx = Math.max(155, Math.min(220, safeDepthSpan * 0.38));
+  const hurdleHeightNorm = 0.25;
+  const hurdleHeightPx = hurdleHeightNorm * hurdleUnitPx;
+  const rowPitchH = hurdleHeightPx / 2;
+  const frameBottomH = 4.0;
+  const baseCenterH = frameBottomH + rowPitchH * 0.52;
+  const hForRowIndex = (rowIndex) => baseCenterH + rowIndex * rowPitchH;
+  const frameTopH = frameBottomH + hurdleHeightPx + 2.0;
+  const activeHalfH = rowPitchH * 0.3;
+  const inactiveHalfH = Math.max(1.1, rowPitchH * 0.085);
+  return {
+    rowCount: 2,
+    hurdleHeightNorm,
+    hurdleHeightPx,
+    rowPitchH,
+    baseCenterH,
+    hForRowIndex,
+    frameBottomH,
+    frameTopH,
+    activeHalfH,
+    inactiveHalfH,
+  };
+}
+
 /**
  * Compute upright -0.25 rad tilted rack metrics (in `heightPx`) for Anglo Concertina
  * 2-row (`20_cg`: Inner, Home) and 3-row (`30_*`: Inner, Home, Outer) bottom-to-top stacks.
@@ -1276,6 +1302,167 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
     });
   }
 
+  _emitPianoManualBottomGate({ config, rackMetrics, highlightedManualRows, layout, bgRgb, isDark }) {
+    const manuals = config.manuals ?? [];
+    const gateRgb = isDark ? [0.025, 0.04, 0.085] : [0.85, 0.89, 0.94];
+    const postRgb = isDark ? hexToRgb('#252c3d') : hexToRgb('#cbd5e1');
+    const postTrimRgb = isDark ? hexToRgb('#3e4a63') : hexToRgb('#94a3b8');
+
+    this._emitUprightQuad(0, 1, 0, rackMetrics.frameBottomH, rackMetrics.frameTopH, gateRgb, 0.1, layout, bgRgb);
+    for (const [pU0, pU1, trimColor] of [
+      [-0.012, 0, postRgb],
+      [1, 1.012, postRgb],
+      [-0.003, 0, postTrimRgb],
+      [1, 1.003, postTrimRgb],
+    ]) {
+      this._emitExtrudedPrism(
+        pU0,
+        pU1,
+        -0.004,
+        0.004,
+        rackMetrics.frameBottomH,
+        rackMetrics.frameTopH,
+        trimColor,
+        0.95,
+        layout,
+        bgRgb,
+      );
+    }
+
+    for (let rowIdx = 0; rowIdx < 2; rowIdx += 1) {
+      const m = manuals[rowIdx];
+      const hCenter = rackMetrics.hForRowIndex(rowIdx);
+      const hitRgb = highlightedManualRows.get(rowIdx) ?? null;
+      const isLit = Boolean(hitRgb);
+      const barRgb = hitRgb ?? hexToRgb(m?.color ?? (rowIdx === 0 ? '#34d399' : '#38bdf8'));
+      const halfH = isLit ? rackMetrics.rowPitchH * 0.22 : rackMetrics.rowPitchH * 0.12;
+      this._emitExtrudedPrism(
+        0,
+        1,
+        -0.003,
+        0.003,
+        hCenter - halfH,
+        hCenter + halfH,
+        barRgb,
+        isLit ? 0.95 : 0.28,
+        layout,
+        bgRgb,
+      );
+    }
+  }
+
+  _emitPianoManualNoteBlock(
+    note,
+    { zNear, zEnd, alpha, isWaitingTarget, laneSpans, rackMetrics, layout, bgRgb, isDark, hudLabels },
+  ) {
+    const span = laneSpans[note.primaryLane];
+    if (!span) return;
+    const activeRow = note.manualRowIndex ?? (note.manualHand === 'lh' ? 0 : 1);
+    const inset = span.uWidth * 0.06;
+    const u0 = span.u0 + inset;
+    const u1 = span.u1 - inset;
+    const noteRgb = hexToRgb(note.color);
+
+    if (zEnd > zNear + 0.025) {
+      const tailInset = (u1 - u0) * 0.28;
+      const tailH = rackMetrics.hForRowIndex(activeRow);
+      this._emitExtrudedPrism(
+        u0 + tailInset,
+        u1 - tailInset,
+        zNear + 0.008,
+        zEnd,
+        tailH - 2.0,
+        tailH + 2.0,
+        noteRgb,
+        alpha * 0.5,
+        layout,
+        bgRgb,
+      );
+    }
+
+    const cardRgb = isDark ? [0.03, 0.048, 0.095] : [0.91, 0.94, 0.98];
+    this._emitUprightQuad(
+      u0,
+      u1,
+      zNear + 0.005,
+      rackMetrics.frameBottomH,
+      rackMetrics.frameTopH,
+      cardRgb,
+      alpha * 0.88,
+      layout,
+      bgRgb,
+    );
+
+    const bracketW = Math.max(0.0035, (u1 - u0) * 0.075);
+    const frameRgb = isWaitingTarget ? noteRgb : isDark ? hexToRgb('#3e4a63') : hexToRgb('#64748b');
+    this._emitExtrudedPrism(
+      u0,
+      u0 + bracketW,
+      zNear,
+      Math.min(1.06, zNear + 0.007),
+      rackMetrics.frameBottomH,
+      rackMetrics.frameTopH,
+      frameRgb,
+      alpha * 0.88,
+      layout,
+      bgRgb,
+    );
+    this._emitExtrudedPrism(
+      u1 - bracketW,
+      u1,
+      zNear,
+      Math.min(1.06, zNear + 0.007),
+      rackMetrics.frameBottomH,
+      rackMetrics.frameTopH,
+      frameRgb,
+      alpha * 0.88,
+      layout,
+      bgRgb,
+    );
+
+    const rowU0 = u0 + bracketW * 1.1;
+    const rowU1 = u1 - bracketW * 1.1;
+    for (let row = 0; row < 2; row += 1) {
+      const hCenter = rackMetrics.hForRowIndex(row);
+      if (row === activeRow) {
+        this._emitExtrudedPrism(
+          rowU0,
+          rowU1,
+          zNear - 0.001,
+          Math.min(1.06, zNear + 0.007),
+          hCenter - rackMetrics.activeHalfH,
+          hCenter + rackMetrics.activeHalfH,
+          noteRgb,
+          alpha,
+          layout,
+          bgRgb,
+        );
+      } else {
+        const wireRgb = isDark ? [0.22, 0.28, 0.38] : [0.6, 0.66, 0.75];
+        this._emitUprightQuad(
+          rowU0,
+          rowU1,
+          zNear + 0.002,
+          hCenter - rackMetrics.inactiveHalfH,
+          hCenter + rackMetrics.inactiveHalfH,
+          wireRgb,
+          alpha * 0.45,
+          layout,
+          bgRgb,
+        );
+      }
+    }
+
+    const topCenter = projectDeckPoint((u0 + u1) * 0.5, zNear, rackMetrics.frameTopH + 2, layout);
+    hudLabels.push({
+      kind: 'piano-manual',
+      note,
+      alpha,
+      isWaitingTarget,
+      center: topCenter,
+    });
+  }
+
   _emitConcertinaBottomGate({ config, laneSpans, rackMetrics, highlightedConcertinaRows, layout, bgRgb, isDark }) {
     if (laneSpans.length < 10) return;
     const rows = config.rows ?? [];
@@ -1875,6 +2062,20 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
           ctx.font = `800 ${Math.max(9, Math.round(11 * scale))}px system-ui, sans-serif`;
           ctx.fillText(note.badgeText, center.x, center.y - 16 * scale);
         }
+      } else if (item.kind === 'piano-manual') {
+        if (scale >= 0.42) {
+          const badgeY = center.y - 9 * scale;
+          const label = note.badgeText || note.noteName;
+          ctx.font = `800 ${Math.max(8, Math.round(10 * scale))}px system-ui, sans-serif`;
+          const tw = ctx.measureText(label).width;
+          const symR = Math.max(4, 5.2 * scale);
+          const symX = center.x - tw / 2 - symR * 1.45;
+          drawShapeSymbol(ctx, note.shape, symX, badgeY, symR, note.color, '#090d16');
+          ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, center.x + symR * 0.7, badgeY);
+        }
       } else if (item.kind === 'piano' && scale >= 0.5) {
         ctx.fillStyle = '#090d16';
         ctx.font = `800 ${Math.max(8, Math.round(10 * scale))}px system-ui, sans-serif`;
@@ -2082,7 +2283,7 @@ export class Highway3DRenderer extends BaseHighwayRenderer {
           ? `HOLD: ${target.badgeText} (Concert ${target.concertName})`
           : config.id === 'concertina'
             ? target.waitPrompt || `${String(target.direction || 'push').toUpperCase()} • ${target.badgeText}`
-            : `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
+            : target.waitPrompt || `PLAY: ${target.noteName} (${target.secondaryBadge || target.badgeText})`;
       drawCenterPill(ctx, width / 2, headerH + 26, msg, target.color || '#f59e0b', '#090d16');
     } else if (gameSnapshot?.lastJudgment && gameSnapshot.songTime - gameSnapshot.lastJudgment.time < 0.75) {
       const j = gameSnapshot.lastJudgment;
